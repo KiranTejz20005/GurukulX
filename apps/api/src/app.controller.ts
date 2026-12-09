@@ -1,32 +1,23 @@
 import { Controller, Get } from '@nestjs/common';
-import { AppService } from './app.service';
 import { PrismaService } from './prisma/prisma.service';
+import { Public } from './auth/decorators';
 
 @Controller()
 export class AppController {
-  constructor(
-    private readonly appService: AppService,
-    private readonly prisma: PrismaService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
-  @Get()
-  getHello(): string {
-    return this.appService.getHello();
-  }
-
+  @Public()
   @Get('health')
   async getHealth() {
-    let dbStatus = 'disconnected';
+    let database = 'connected';
     try {
       await this.prisma.$queryRaw`SELECT 1`;
-      dbStatus = 'connected';
-    } catch (e) {
-      dbStatus = 'error';
+    } catch {
+      database = 'error';
     }
-
     return {
-      status: dbStatus === 'connected' ? 'ok' : 'degraded',
-      database: dbStatus,
+      status: database === 'connected' ? 'ok' : 'degraded',
+      database,
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     };
