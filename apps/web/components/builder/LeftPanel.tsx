@@ -1,475 +1,314 @@
 "use client"
 
-import { Settings, Share, Home, LayoutList, Plus, GripVertical, ChevronDown, FileText, Trash2, CheckCircle2, Globe, EyeOff, Save, Loader2 } from "lucide-react"
+import * as React from "react"
 import Link from "next/link"
-import { api } from "@/lib/api"
-import { useState, useEffect } from "react"
-import { DragDropContext, Droppable, Draggable, DropResult } from "@hello-pangea/dnd"
+import { useQueryClient } from "@tanstack/react-query"
+import { DragDropContext, Draggable, Droppable, type DropResult } from "@hello-pangea/dnd"
+import { ArrowDown, ArrowUp, ChevronDown, FileText, GripVertical, Home, Loader2, Plus, Trash2 } from "lucide-react"
+import { api, type Course, type Module } from "@/lib/api"
+import { ConfirmDialog, FormError } from "@/components/page/kit"
+import { courseKey, move, sortedLessons, sortedModules, useCourseMutation } from "./hooks"
 
-export function LeftPanel({ 
-  course, 
-  activeModuleId, 
-  setActiveModuleId,
-  activeLessonId,
-  setActiveLessonId,
-  onUpdate 
-}: { 
-  course: any, 
-  activeModuleId: string | null, 
-  setActiveModuleId: (id: string | null) => void,
-  activeLessonId: string | null,
-  setActiveLessonId: (id: string | null) => void,
-  onUpdate: () => void 
-}) {
-  const [activeTab, setActiveTab] = useState<'curriculum' | 'settings' | 'publish'>('curriculum')
-  const [isAdding, setIsAdding] = useState(false)
-  const [newModuleTitle, setNewModuleTitle] = useState("")
-  const [modules, setModules] = useState<any[]>([])
-  const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({})
+interface Props {
+  course: Course
+  activeModuleId: string | null
+  activeLessonId: string | null
+  onSelect: (moduleId: string | null, lessonId: string | null) => void
+  canEdit?: boolean
+}
 
-  // Course Settings form state
-  const [courseTitle, setCourseTitle] = useState(course?.title || "")
-  const [courseDesc, setCourseDesc] = useState(course?.description || "")
-  const [isSavingCourse, setIsSavingCourse] = useState(false)
-  const [courseSaveSuccess, setCourseSaveSuccess] = useState(false)
-  const targetSlug = course?.slug || course?.id || ""
-  const [shareUrl, setShareUrl] = useState(`http://localhost:3000/gurukulx/course/${targetSlug}`)
+type PendingDelete = { kind: "module"; module: Module } | { kind: "lesson"; module: Module; lessonId: string; title: string }
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && targetSlug) {
-      setShareUrl(`${window.location.origin}/gurukulx/course/${targetSlug}`)
-    }
-  }, [targetSlug])
+export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, canEdit = true }: Props) {
+  const qc = useQueryClient()
+  const modules = sortedModules(course)
+  const [expanded, setExpanded] = React.useState<Record<string, boolean>>({})
+  const [newTitle, setNewTitle] = React.useState("")
+  const [pendingDelete, setPendingDelete] = React.useState<PendingDelete | null>(null)
 
-  useEffect(() => {
-    if (course?.modules) {
-      setModules(course.modules)
-      // Auto expand active module
-      if (activeModuleId) {
-        setExpandedModules(prev => ({ ...prev, [activeModuleId]: true }))
-      }
-    }
-    if (course) {
-      setCourseTitle(course.title || "")
-      setCourseDesc(course.description || "")
-    }
-  }, [course, activeModuleId])
+  const isOpen = (id: string) => expanded[id] ?? id === activeModuleId
+  const toggle = (id: string) => setExpanded((e) => ({ ...e, [id]: !isOpen(id) }))
 
-  const handleAddModule = async () => {
-    if (!newModuleTitle.trim() || !course?.id) return
-    setIsAdding(true)
-    try {
-      const created = await api.modules.create(course.id, { title: newModuleTitle.trim() })
-      setNewModuleTitle("")
+  const addModule = useCourseMutation(course.id, (title: string) => api.modules.create(course.id, { title }), {
+    onSuccess: (created) => {
+      setNewTitle("")
       if (created?.id) {
-        setActiveModuleId(created.id)
-        setActiveLessonId(null)
-        setExpandedModules(prev => ({ ...prev, [created.id]: true }))
+        setExpanded((e) => ({ ...e, [created.id]: true }))
+        onSelect(created.id, null)
       }
-      onUpdate()
-    } catch (e) {
-      console.error("Failed to add module", e)
-    } finally {
-      setIsAdding(false)
+    },
+  })
+
+  const addLesson = useCourseMutation(
+    course.id,
+    (moduleId: string) => api.lessons.create(moduleId, { title: "Untitled lesson", type: "TEXT" }),
+    {
+      onSuccess: (created, moduleId) => {
+        setExpanded((e) => ({ ...e, [moduleId]: true }))
+        if (created?.id) onSelect(moduleId, created.id)
+      },
+    },
+  )
+
+  const reorderModules = useCourseMutation(course.id, (ids: string[]) => api.modules.reorderAll(course.id, ids))
+  const reorderLessons = useCourseMutation(course.id, (v: { moduleId: string; lessonIds: string[] }) =>
+    api.lessons.reorderAll(v.moduleId, v.lessonIds),
+  )
+
+  const del = useCourseMutation(
+    course.id,
+    async (target: PendingDelete) =>
+      target.kind === "module"
+        ? api.modules.delete(course.id, target.module.id)
+        : api.lessons.delete(target.module.id, target.lessonId),
+    {
+      onSuccess: (_r, target) => {
+        if (target.kind === "module" && activeModuleId === target.module.id) onSelect(null, null)
+        if (target.kind === "lesson" && activeLessonId === target.lessonId) onSelect(target.module.id, null)
+        setPendingDelete(null)
+      },
+    },
+  )
+
+  /** Optimistically show the new module order before the server confirms. */
+  const applyModuleOrder = (ids: string[]) => {
+    qc.setQueryData<Course>(courseKey(course.id), (c) =>
+      c ? { ...c, modules: ids.map((id, i) => ({ ...(modules.find((m) => m.id === id) as Module), order: i })) } : c,
+    )
+    reorderModules.mutate(ids)
+  }
+
+  const moveModule = (index: number, to: number) => {
+    const current = modules.map((m) => m.id)
+    const ids = move(current, index, to)
+    if (ids !== current) applyModuleOrder(ids)
+  }
+
+  const moveLesson = (mod: Module, index: number, to: number) => {
+    const current = sortedLessons(mod.lessons).map((l) => l.id)
+    const lessonIds = move(current, index, to)
+    if (lessonIds === current) return
+    qc.setQueryData<Course>(courseKey(course.id), (c) =>
+      c
+        ? {
+            ...c,
+            modules: c.modules?.map((m) =>
+              m.id === mod.id ? { ...m, lessons: lessonIds.map((id, i) => ({ ...(m.lessons?.find((l) => l.id === id) as NonNullable<Module["lessons"]>[number]), order: i })) } : m,
+            ),
+          }
+        : c,
+    )
+    reorderLessons.mutate({ moduleId: mod.id, lessonIds })
+  }
+
+  const onDragEnd = (r: DropResult) => {
+    const { destination, source, type } = r
+    if (!destination || destination.index === source.index && destination.droppableId === source.droppableId) return
+    if (type === "module") {
+      applyModuleOrder(move(modules.map((m) => m.id), source.index, destination.index))
+    } else if (source.droppableId === destination.droppableId) {
+      const mod = modules.find((m) => `lessons-${m.id}` === source.droppableId)
+      if (mod) moveLesson(mod, source.index, destination.index)
     }
   }
 
-  const handleAddLesson = async (moduleId: string) => {
-    try {
-      const created = await api.lessons.create(moduleId, { title: "New Lesson", type: 'TEXT' })
-      if (created?.id) {
-        setActiveModuleId(moduleId)
-        setActiveLessonId(created.id)
-        setExpandedModules(prev => ({ ...prev, [moduleId]: true }))
-      }
-      onUpdate()
-    } catch (e) {
-      console.error("Failed to add lesson", e)
-    }
-  }
-
-  const handleDeleteModule = async (e: React.MouseEvent, moduleId: string) => {
-    e.stopPropagation()
-    if (!confirm("Are you sure you want to delete this module and all its lessons?")) return
-    try {
-      await api.modules.delete(course.id, moduleId)
-      if (activeModuleId === moduleId) {
-        setActiveModuleId(null)
-        setActiveLessonId(null)
-      }
-      onUpdate()
-    } catch (err) {
-      console.error("Failed to delete module", err)
-    }
-  }
-
-  const handleDeleteLesson = async (e: React.MouseEvent, moduleId: string, lessonId: string) => {
-    e.stopPropagation()
-    if (!confirm("Are you sure you want to delete this lesson?")) return
-    try {
-      await api.lessons.delete(moduleId, lessonId)
-      if (activeLessonId === lessonId) {
-        setActiveLessonId(null)
-      }
-      onUpdate()
-    } catch (err) {
-      console.error("Failed to delete lesson", err)
-    }
-  }
-
-  const toggleModule = (id: string) => {
-    setExpandedModules(prev => ({ ...prev, [id]: !prev[id] }))
-  }
-
-  const handleDragEnd = async (result: DropResult) => {
-    if (!result.destination) return
-
-    if (result.type === 'module') {
-      const items = Array.from(modules)
-      const [reorderedItem] = items.splice(result.source.index, 1)
-      items.splice(result.destination.index, 0, reorderedItem)
-      setModules(items)
-
-      // Persist order in API
-      try {
-        await Promise.all(items.map((mod, idx) => api.modules.reorder(course.id, mod.id, idx)))
-        onUpdate()
-      } catch (err) {
-        console.error("Failed to reorder modules", err)
-      }
-    }
-  }
-
-  const handleSaveCourseSettings = async () => {
-    if (!course?.id) return
-    setIsSavingCourse(true)
-    setCourseSaveSuccess(false)
-    try {
-      await api.courses.update(course.id, {
-        title: courseTitle,
-        description: courseDesc
-      })
-      setCourseSaveSuccess(true)
-      setTimeout(() => setCourseSaveSuccess(false), 2000)
-      onUpdate()
-    } catch (err) {
-      console.error("Failed to update course settings", err)
-    } finally {
-      setIsSavingCourse(false)
-    }
-  }
-
-  const handleToggleCoursePublish = async () => {
-    if (!course?.id) return
-    try {
-      await api.courses.update(course.id, {
-        published: !course.published
-      })
-      onUpdate()
-    } catch (err) {
-      console.error("Failed to publish course", err)
-    }
-  }
+  const reorderError = reorderModules.error ?? reorderLessons.error ?? addLesson.error ?? del.error
 
   return (
-    <div className="w-72 border-r border-border bg-card flex flex-col h-full flex-shrink-0 text-foreground shadow-sm">
-      {/* Header */}
-      <div className="h-14 border-b border-border flex items-center px-4 shrink-0 bg-background/50 backdrop-blur">
-        <Link href="/courses" className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors">
-          <Home className="w-4 h-4" />
-          Exit Builder
+    <aside aria-label="Course curriculum" className="flex h-full w-72 shrink-0 flex-col border-r border-border bg-card">
+      <div className="flex h-14 shrink-0 items-center border-b border-border px-4">
+        <Link href="/courses" className="flex items-center gap-2 rounded text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Home className="h-4 w-4" aria-hidden /> Exit builder
         </Link>
       </div>
-
-      {/* Navigation Tabs */}
-      <div className="p-3 space-y-1 border-b border-border bg-muted/20">
-        <button 
-          onClick={() => setActiveTab('curriculum')}
-          className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-all ${
-            activeTab === 'curriculum' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
-          }`}
-        >
-          <LayoutList className="w-4 h-4" />
-          Curriculum
-        </button>
-        <button 
-          onClick={() => setActiveTab('settings')}
-          className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-all ${
-            activeTab === 'settings' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
-          }`}
-        >
-          <Settings className="w-4 h-4" />
-          Course Settings
-        </button>
-        <button 
-          onClick={() => setActiveTab('publish')}
-          className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-all ${
-            activeTab === 'publish' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
-          }`}
-        >
-          <Share className="w-4 h-4" />
-          Publish & Share
-        </button>
+      <div className="flex items-center justify-between px-4 py-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Modules ({modules.length})</h2>
       </div>
 
-      {/* Content depending on tab */}
-      {activeTab === 'curriculum' && (
-        <>
-          <div className="px-4 py-2 mt-2 flex justify-between items-center shrink-0">
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Course Modules ({modules.length})</p>
-          </div>
-
-          {/* Modules List with DnD */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-2">
-            <DragDropContext onDragEnd={handleDragEnd}>
-              <Droppable droppableId="modules" type="module">
-                {(provided) => (
-                  <div {...provided.droppableProps} ref={provided.innerRef} className="space-y-2.5">
-                    {modules.map((mod: any, index: number) => {
-                      const isExpanded = expandedModules[mod.id]
-                      const isModuleActive = activeModuleId === mod.id && !activeLessonId
-
-                      return (
-                        <Draggable key={mod.id} draggableId={mod.id} index={index}>
-                          {(provided, snapshot) => (
-                            <div 
-                              ref={provided.innerRef}
-                              {...provided.draggableProps}
-                              style={provided.draggableProps.style as any}
-                              className={`bg-background border rounded-xl overflow-hidden shadow-sm transition-all ${
-                                snapshot.isDragging ? 'ring-2 ring-primary shadow-md scale-[1.02]' : 'border-border hover:border-border/80'
-                              }`}
+      <div className="flex-1 space-y-2 overflow-y-auto px-3 pb-3">
+        {reorderError ? <FormError error={reorderError} /> : null}
+        {modules.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+            No modules yet. Add your first module below.
+          </p>
+        ) : null}
+        <DragDropContext onDragEnd={onDragEnd}>
+          <Droppable droppableId="modules" type="module" isDropDisabled={!canEdit}>
+            {(prov) => (
+              <ul ref={prov.innerRef} {...prov.droppableProps} className="space-y-2">
+                {modules.map((mod, index) => {
+                  const open = isOpen(mod.id)
+                  const lessons = sortedLessons(mod.lessons)
+                  const active = activeModuleId === mod.id && !activeLessonId
+                  return (
+                    <Draggable key={mod.id} draggableId={mod.id} index={index} isDragDisabled={!canEdit}>
+                      {(p, snap) => (
+                        <li
+                          ref={p.innerRef}
+                          {...p.draggableProps}
+                          style={p.draggableProps.style as React.CSSProperties}
+                          className={`overflow-hidden rounded-xl border bg-background ${snap.isDragging ? "ring-2 ring-primary" : "border-border"}`}
+                        >
+                          <div className={`flex items-center gap-1 px-1.5 py-1.5 ${active ? "bg-primary/10" : ""}`}>
+                            {canEdit ? (
+                              <span {...p.dragHandleProps} aria-label={`Drag to reorder module ${mod.title}`} className="cursor-grab rounded p-1 text-muted-foreground">
+                                <GripVertical className="h-3.5 w-3.5" aria-hidden />
+                              </span>
+                            ) : null}
+                            <button
+                              type="button"
+                              aria-current={active ? "true" : undefined}
+                              className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              onClick={() => {
+                                onSelect(mod.id, null)
+                                setExpanded((e) => ({ ...e, [mod.id]: true }))
+                              }}
                             >
-                              <div className={`w-full flex items-center px-2 py-2 text-sm group ${
-                                isModuleActive ? 'bg-primary/10 border-l-4 border-l-primary' : 'hover:bg-accent/50'
-                              }`}>
-                                <div 
-                                  {...provided.dragHandleProps}
-                                  className="p-1 text-muted-foreground/50 hover:text-foreground cursor-grab active:cursor-grabbing rounded"
-                                >
-                                  <GripVertical className="w-3.5 h-3.5" />
-                                </div>
-                                <button 
-                                  className="flex-1 flex items-center gap-2 pl-1 py-1 text-left min-w-0"
-                                  onClick={() => {
-                                    setActiveModuleId(mod.id)
-                                    setActiveLessonId(null)
-                                    if (!isExpanded) toggleModule(mod.id)
-                                  }}
-                                >
-                                  <span className={`font-medium truncate text-xs ${
-                                    isModuleActive ? 'text-primary font-semibold' : 'text-foreground'
-                                  }`}>
-                                    {mod.title}
-                                  </span>
-                                </button>
+                              {mod.title}
+                            </button>
+                            {canEdit ? (
+                              <>
+                                <IconBtn label={`Move module ${mod.title} up`} disabled={index === 0} onClick={() => moveModule(index, index - 1)}>
+                                  <ArrowUp className="h-3.5 w-3.5" aria-hidden />
+                                </IconBtn>
+                                <IconBtn label={`Move module ${mod.title} down`} disabled={index === modules.length - 1} onClick={() => moveModule(index, index + 1)}>
+                                  <ArrowDown className="h-3.5 w-3.5" aria-hidden />
+                                </IconBtn>
+                                <IconBtn label={`Delete module ${mod.title}`} onClick={() => setPendingDelete({ kind: "module", module: mod })}>
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                                </IconBtn>
+                              </>
+                            ) : null}
+                            <IconBtn label={`${open ? "Collapse" : "Expand"} module ${mod.title}`} onClick={() => toggle(mod.id)}>
+                              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? "" : "-rotate-90"}`} aria-hidden />
+                            </IconBtn>
+                          </div>
 
-                                <button 
-                                  title="Delete Module"
-                                  onClick={(e) => handleDeleteModule(e, mod.id)}
-                                  className="opacity-0 group-hover:opacity-100 p-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded transition-all mr-1"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-
-                                <button 
-                                  className="p-1 text-muted-foreground hover:text-foreground hover:bg-accent rounded transition-transform"
-                                  onClick={() => toggleModule(mod.id)}
-                                >
-                                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
-                                </button>
-                              </div>
-
-                              {isExpanded && (
-                                <div className="bg-muted/15 border-t border-border p-2 space-y-1">
-                                  {(!mod.lessons || mod.lessons.length === 0) ? (
-                                    <div className="pl-6 py-1.5 text-xs text-muted-foreground/70 italic flex items-center gap-2">
-                                      No lessons in this module.
-                                    </div>
-                                  ) : (
-                                    mod.lessons.map((lesson: any) => {
-                                      const isLessonActive = activeLessonId === lesson.id
-                                      return (
-                                        <div 
-                                          key={lesson.id} 
-                                          className={`group/lesson flex items-center justify-between pl-6 pr-2 py-1.5 rounded-lg text-xs transition-colors ${
-                                            isLessonActive ? 'bg-primary/15 text-primary font-medium shadow-2xs' : 'hover:bg-accent text-muted-foreground hover:text-foreground'
-                                          }`}
-                                        >
-                                          <button 
-                                            onClick={() => {
-                                              setActiveModuleId(mod.id)
-                                              setActiveLessonId(lesson.id)
-                                            }}
-                                            className="flex-1 flex items-center gap-2 text-left truncate py-0.5"
+                          {open ? (
+                            <div className="space-y-1 border-t border-border bg-muted/15 p-2">
+                              {lessons.length === 0 ? <p className="py-1 pl-4 text-xs italic text-muted-foreground">No lessons yet.</p> : null}
+                              <Droppable droppableId={`lessons-${mod.id}`} type="lesson" isDropDisabled={!canEdit}>
+                                {(lp) => (
+                                  <ul ref={lp.innerRef} {...lp.droppableProps} className="space-y-1">
+                                    {lessons.map((lesson, li) => (
+                                      <Draggable key={lesson.id} draggableId={lesson.id} index={li} isDragDisabled={!canEdit}>
+                                        {(dp) => (
+                                          <li
+                                            ref={dp.innerRef}
+                                            {...dp.draggableProps}
+                                            style={dp.draggableProps.style as React.CSSProperties}
+                                            {...dp.dragHandleProps}
+                                            className={`group flex items-center gap-1 rounded-lg pl-3 pr-1 text-xs ${activeLessonId === lesson.id ? "bg-primary/15 font-medium text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}
                                           >
-                                            <FileText className="w-3.5 h-3.5 shrink-0" />
-                                            <span className="truncate">{lesson.title}</span>
-                                          </button>
-                                          <button 
-                                            title="Delete Lesson"
-                                            onClick={(e) => handleDeleteLesson(e, mod.id, lesson.id)}
-                                            className="opacity-0 group-hover/lesson:opacity-100 p-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded transition-all shrink-0"
-                                          >
-                                            <Trash2 className="w-3 h-3" />
-                                          </button>
-                                        </div>
-                                      )
-                                    })
-                                  )}
-                                  
-                                  <button 
-                                    onClick={() => handleAddLesson(mod.id)}
-                                    className="w-full flex items-center gap-2 pl-6 pr-2 py-1.5 mt-1 text-xs font-medium text-primary hover:bg-primary/10 rounded-lg transition-colors"
-                                  >
-                                    <Plus className="w-3.5 h-3.5" /> Add Lesson
-                                  </button>
-                                </div>
-                              )}
+                                            <button
+                                              type="button"
+                                              aria-current={activeLessonId === lesson.id ? "true" : undefined}
+                                              onClick={() => onSelect(mod.id, lesson.id)}
+                                              className="flex min-w-0 flex-1 items-center gap-2 rounded py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                            >
+                                              <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                                              <span className="truncate">{lesson.title}</span>
+                                              {lesson.isPublished === false ? <span className="rounded bg-muted px-1 text-[10px]">draft</span> : null}
+                                            </button>
+                                            {canEdit ? (
+                                              <>
+                                                <IconBtn label={`Move lesson ${lesson.title} up`} disabled={li === 0} onClick={() => moveLesson(mod, li, li - 1)}>
+                                                  <ArrowUp className="h-3 w-3" aria-hidden />
+                                                </IconBtn>
+                                                <IconBtn label={`Move lesson ${lesson.title} down`} disabled={li === lessons.length - 1} onClick={() => moveLesson(mod, li, li + 1)}>
+                                                  <ArrowDown className="h-3 w-3" aria-hidden />
+                                                </IconBtn>
+                                                <IconBtn label={`Delete lesson ${lesson.title}`} onClick={() => setPendingDelete({ kind: "lesson", module: mod, lessonId: lesson.id, title: lesson.title })}>
+                                                  <Trash2 className="h-3 w-3" aria-hidden />
+                                                </IconBtn>
+                                              </>
+                                            ) : null}
+                                          </li>
+                                        )}
+                                      </Draggable>
+                                    ))}
+                                    {lp.placeholder}
+                                  </ul>
+                                )}
+                              </Droppable>
+                              {canEdit ? (
+                                <button
+                                  type="button"
+                                  disabled={addLesson.isPending}
+                                  onClick={() => addLesson.mutate(mod.id)}
+                                  className="flex w-full items-center gap-2 rounded-lg py-1.5 pl-3 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                                >
+                                  <Plus className="h-3.5 w-3.5" aria-hidden /> Add lesson
+                                  <span className="sr-only"> to {mod.title}</span>
+                                </button>
+                              ) : null}
                             </div>
-                          )}
-                        </Draggable>
-                      )
-                    })}
-                    {provided.placeholder}
-                  </div>
-                )}
-              </Droppable>
-            </DragDropContext>
+                          ) : null}
+                        </li>
+                      )}
+                    </Draggable>
+                  )
+                })}
+                {prov.placeholder}
+              </ul>
+            )}
+          </Droppable>
+        </DragDropContext>
 
-            <div className="pt-3 px-1">
-              <input 
-                type="text" 
-                placeholder="New Module Title..." 
-                value={newModuleTitle}
-                onChange={(e) => setNewModuleTitle(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleAddModule()}
-                className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs mb-2 focus:outline-none focus:ring-2 focus:ring-primary/20 placeholder:text-muted-foreground"
-              />
-              <button 
-                onClick={handleAddModule}
-                disabled={isAdding || !newModuleTitle.trim()}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
-              >
-                {isAdding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                Add Module
-              </button>
-            </div>
-          </div>
-        </>
-      )}
-
-      {activeTab === 'settings' && (
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Course Information</h3>
-          
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">Course Title</label>
-            <input 
-              type="text" 
-              value={courseTitle}
-              onChange={(e) => setCourseTitle(e.target.value)}
-              className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/20"
-              placeholder="Course title..."
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">Course Description</label>
-            <textarea 
-              value={courseDesc}
-              onChange={(e) => setCourseDesc(e.target.value)}
-              rows={4}
-              className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 resize-none"
-              placeholder="Course description..."
-            />
-          </div>
-
-          <button
-            onClick={handleSaveCourseSettings}
-            disabled={isSavingCourse}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors shadow-xs"
+        {canEdit ? (
+          <form
+            className="space-y-2 pt-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const title = newTitle.trim()
+              if (title && !addModule.isPending) addModule.mutate(title)
+            }}
           >
-            {isSavingCourse ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            {courseSaveSuccess ? "Saved!" : "Save Course Info"}
-          </button>
-        </div>
-      )}
-
-      {activeTab === 'publish' && (
-        <div className="flex-1 overflow-y-auto p-4 space-y-5">
-          <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Course Visibility</h3>
-
-          <div className="p-4 border border-border rounded-xl bg-background space-y-3 shadow-xs">
-            <div className="flex items-center gap-3">
-              {course?.published ? (
-                <div className="p-2 rounded-lg bg-green-500/10 text-green-500">
-                  <Globe className="w-5 h-5" />
-                </div>
-              ) : (
-                <div className="p-2 rounded-lg bg-amber-500/10 text-amber-500">
-                  <EyeOff className="w-5 h-5" />
-                </div>
-              )}
-              <div>
-                <p className="text-sm font-semibold">{course?.published ? "Course Published" : "Course in Draft"}</p>
-                <p className="text-xs text-muted-foreground">
-                  {course?.published ? "Visible to enrolled students" : "Only visible to course authors"}
-                </p>
-              </div>
-            </div>
-
+            <label htmlFor="new-module-title" className="sr-only">New module title</label>
+            <input
+              id="new-module-title"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="New module title"
+              maxLength={200}
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            <FormError error={addModule.error} />
             <button
-              onClick={handleToggleCoursePublish}
-              className={`w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors shadow-xs ${
-                course?.published 
-                  ? "bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 border border-amber-500/20"
-                  : "bg-primary text-primary-foreground hover:bg-primary/90"
-              }`}
+              type="submit"
+              disabled={addModule.isPending || !newTitle.trim()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             >
-              {course?.published ? "Unpublish Course" : "Publish Course Now"}
+              {addModule.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Plus className="h-3.5 w-3.5" aria-hidden />}
+              Add module
             </button>
-          </div>
+          </form>
+        ) : null}
+      </div>
 
-          <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider pt-2 border-t border-border">Share & Enroll Link</h3>
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(o) => !o && setPendingDelete(null)}
+        title={pendingDelete?.kind === "module" ? `Delete module "${pendingDelete.module.title}"?` : `Delete lesson "${pendingDelete?.kind === "lesson" ? pendingDelete.title : ""}"?`}
+        description={pendingDelete?.kind === "module" ? "The module and all its lessons will be permanently removed." : "The lesson will be permanently removed."}
+        pending={del.isPending}
+        error={del.error}
+        onConfirm={() => pendingDelete && del.mutate(pendingDelete)}
+      />
+    </aside>
+  )
+}
 
-          <div className="p-4 border border-border rounded-xl bg-background space-y-3 shadow-xs">
-            <p className="text-xs text-muted-foreground">Direct link to student enrollment & course overview page:</p>
-            
-            <div className="space-y-2">
-              <input 
-                type="text" 
-                readOnly 
-                value={shareUrl}
-                className="w-full bg-muted/30 border border-border rounded-lg px-2.5 py-1.5 text-xs font-mono text-foreground focus:outline-none"
-              />
-              
-              <div className="flex gap-2">
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(shareUrl)
-                    alert("Course share link copied to clipboard!")
-                  }}
-                  className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 transition-all shadow-xs"
-                >
-                  <Share className="w-3.5 h-3.5" />
-                  Copy Share Link
-                </button>
-
-                <a
-                  href={`/gurukulx/course/${course?.slug || course?.id}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="p-2 rounded-lg border border-border hover:bg-accent text-foreground transition-colors flex items-center justify-center"
-                  title="Open Public Preview"
-                >
-                  <Globe className="w-4 h-4" />
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+function IconBtn({ label, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      {...props}
+      className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+    >
+      {children}
+    </button>
   )
 }

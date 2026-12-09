@@ -1,241 +1,118 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Search, Filter, LayoutGrid, BookOpen, Plus, LoaderCircle, Layers, ArrowRight, X } from "lucide-react"
+import { BookOpen, Plus, Search, Trash2 } from "lucide-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { api, toItems, type Course } from "@/lib/api"
 import { Button } from "@/components/ui/button"
-import { api } from "@/lib/api"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { ConfirmDialog, EmptyState, Field, FormError, PageHeader, QueryState, SubmitButton, inputClass, useRole } from "@/components/page/kit"
 
 export default function CoursesPage() {
   const router = useRouter()
-  const [courses, setCourses] = useState<any[]>([])
-  const [loading, setLoading] = useState(true)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [isDialogOpen, setIsDialogOpen] = useState(false)
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
-  const [isCreating, setIsCreating] = useState(false)
+  const qc = useQueryClient()
+  const { isStaff, role } = useRole()
+  const [search, setSearch] = React.useState("")
+  const [createOpen, setCreateOpen] = React.useState(false)
+  const [toDelete, setToDelete] = React.useState<Course | null>(null)
 
-  const fetchCourses = async () => {
-    try {
-      setLoading(true)
-      const data = await api.courses.getAll()
-      setCourses(data || [])
-    } catch (err) {
-      console.error("Failed to load courses:", err)
-    } finally {
-      setLoading(false)
-    }
-  }
+  const query = useQuery({ queryKey: ["courses"], queryFn: api.courses.getAll })
+  const courses = toItems<Course>(query.data)
+  const filtered = courses.filter((c) => c.title.toLowerCase().includes(search.trim().toLowerCase()))
 
-  useEffect(() => {
-    fetchCourses()
-  }, [])
-
-  const handleCreateCourse = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!title.trim()) return
-
-    try {
-      setIsCreating(true)
-      const newCourse = await api.courses.create({
-        title: title.trim(),
-        description: description.trim(),
-      })
-
-      if (newCourse?.id) {
-        // Optionally create an initial module
-        await api.modules.create(newCourse.id, { title: 'Module 1: Introduction' }).catch(() => {})
-        router.push(`/courses/${newCourse.id}/builder`)
-      } else {
-        await fetchCourses()
-        setIsDialogOpen(false)
-        setTitle('')
-        setDescription('')
-      }
-    } catch (err) {
-      console.error("Failed to create course:", err)
-    } finally {
-      setIsCreating(false)
-    }
-  }
-
-  const filteredCourses = courses.filter((c) =>
-    c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    (c.description && c.description.toLowerCase().includes(searchQuery.toLowerCase()))
-  )
+  const del = useMutation({
+    mutationFn: (c: Course) => api.courses.delete(c.id),
+    onSuccess: () => { setToDelete(null); void qc.invalidateQueries({ queryKey: ["courses"] }) },
+  })
+  const publish = useMutation({
+    mutationFn: (c: Course) => api.courses.setPublished(c.id, !c.published),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["courses"] }),
+  })
 
   return (
-    <div className="text-foreground">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-8">
-        <div>
-          <h1 className="text-2xl font-semibold mb-1">Courses</h1>
-          <p className="text-sm text-muted-foreground">Where lessons turn into courses and courses turn into enrollments.</p>
-        </div>
-        <Button onClick={() => setIsDialogOpen(true)} className="gap-2">
-          <Plus className="w-4 h-4" />
-          Create Course
-        </Button>
+    <div>
+      <PageHeader
+        title={isStaff ? "Courses" : "Course catalog"}
+        description={isStaff ? "Create, edit and publish your courses." : "Courses available to you."}
+        actions={isStaff ? <Button onClick={() => setCreateOpen(true)}><Plus aria-hidden /> New course</Button> : null}
+      />
+      <div className="relative mb-5 max-w-sm">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+        <label htmlFor="course-search" className="sr-only">Search courses</label>
+        <input id="course-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search courses" className="w-full rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       </div>
-
-      {/* Toolbar */}
-      <div className="flex items-center justify-end gap-3 mb-8">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <input 
-            type="text" 
-            placeholder="Find Course" 
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="h-9 pl-9 pr-4 bg-background border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-64 placeholder:text-muted-foreground"
-          />
-        </div>
-        <Button variant="outline" className="h-9 gap-2">
-          <Filter className="w-4 h-4" />
-          Filter
-        </Button>
-        <Button variant="outline" size="icon" className="h-9 w-9">
-          <LayoutGrid className="w-4 h-4" />
-        </Button>
-      </div>
-
-      {/* Course List or Empty State */}
-      {loading ? (
-        <div className="flex items-center justify-center py-20">
-          <LoaderCircle className="w-8 h-8 animate-spin text-primary" />
-        </div>
-      ) : filteredCourses.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredCourses.map((course) => (
-            <div 
-              key={course.id}
-              className="group bg-card border border-border rounded-2xl p-5 flex flex-col justify-between hover:border-primary/50 transition-all duration-300 shadow-sm hover:shadow-md"
-            >
-              <div>
-                <div className="w-full h-36 bg-muted/60 rounded-xl mb-4 overflow-hidden relative border border-border flex items-center justify-center">
-                  {course.thumbnail ? (
-                    <img src={course.thumbnail} alt={course.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
-                  ) : (
-                    <div className="flex flex-col items-center justify-center text-muted-foreground">
-                      <BookOpen className="w-8 h-8 mb-1 text-primary/70" />
-                      <span className="text-xs font-medium">GurukulX Course</span>
+      <FormError error={publish.error} />
+      <QueryState
+        query={query}
+        isEmpty={courses.length === 0}
+        empty={<EmptyState icon={<BookOpen className="h-8 w-8" />} title="No courses yet" description={isStaff ? "Create your first course to get started." : "Nothing has been published yet."} action={isStaff ? <Button onClick={() => setCreateOpen(true)}>New course</Button> : undefined} />}
+      >
+        {filtered.length === 0 ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">No courses match &ldquo;{search}&rdquo;.</p>
+        ) : (
+          <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {filtered.map((c) => {
+              const lessonCount = (c.modules ?? []).reduce((n, m) => n + (m.lessons?.length ?? 0), 0)
+              return (
+                <li key={c.id} className="flex flex-col rounded-xl border border-border bg-card p-5">
+                  <div className="mb-2 flex items-start justify-between gap-2">
+                    <h2 className="font-semibold leading-tight">
+                      <Link href={isStaff ? `/courses/${c.id}/builder` : `/learn`} className="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{c.title}</Link>
+                    </h2>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${c.published ? "bg-green-500/10 text-green-600" : "bg-amber-500/10 text-amber-600"}`}>{c.published ? "Published" : "Draft"}</span>
+                  </div>
+                  <p className="line-clamp-2 flex-1 text-sm text-muted-foreground">{c.description || "No description."}</p>
+                  <p className="mt-3 text-xs text-muted-foreground">{c.modules?.length ?? 0} modules, {lessonCount} lessons</p>
+                  {isStaff ? (
+                    <div className="mt-4 flex items-center gap-2">
+                      <Link href={`/courses/${c.id}/builder`} className="flex-1 rounded-lg bg-primary px-3 py-1.5 text-center text-xs font-medium text-primary-foreground hover:bg-primary/90">Open builder</Link>
+                      <button type="button" disabled={publish.isPending} onClick={() => publish.mutate(c)} className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50">{c.published ? "Unpublish" : "Publish"}</button>
+                      <button type="button" aria-label={`Delete course ${c.title}`} onClick={() => setToDelete(c)} className="rounded-lg p-2 text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Trash2 className="h-4 w-4" aria-hidden /></button>
                     </div>
-                  )}
-                  <span className={`absolute top-3 right-3 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider rounded-full border ${
-                    course.published ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border-amber-500/20'
-                  }`}>
-                    {course.published ? 'Published' : 'Draft'}
-                  </span>
-                </div>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </QueryState>
 
-                <h3 className="font-semibold text-base mb-1.5 group-hover:text-primary transition-colors line-clamp-1">
-                  {course.title}
-                </h3>
-                <p className="text-xs text-muted-foreground mb-4 line-clamp-2 leading-relaxed">
-                  {course.description || "No description provided."}
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-border flex items-center justify-between text-xs text-muted-foreground">
-                <div className="flex items-center gap-1.5 font-medium">
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>{course.modules?.length || 0} Modules</span>
-                </div>
-                <Link 
-                  href={`/courses/${course.id}/builder`}
-                  className="flex items-center gap-1 text-primary font-medium hover:underline"
-                >
-                  Builder
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="flex items-center justify-center mt-12">
-          <div className="w-[500px] bg-card border border-border border-dashed rounded-2xl p-12 flex flex-col items-center text-center shadow-sm">
-            <div className="w-12 h-12 rounded-xl bg-muted flex items-center justify-center mb-5 border border-border">
-              <BookOpen className="w-6 h-6 text-muted-foreground" />
-            </div>
-            <h2 className="text-lg font-semibold mb-2">No Courses Found</h2>
-            <p className="text-[13px] text-muted-foreground mb-8 max-w-[280px] leading-relaxed">
-              {searchQuery ? "No courses match your filter criteria." : "Share your knowledge with the world by creating engaging courses for your students."}
-            </p>
-            <Button onClick={() => setIsDialogOpen(true)} className="gap-2">
-              <Plus className="w-4 h-4" />
-              Create Course
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Create Course Modal */}
-      {isDialogOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-card border border-border w-full max-w-md rounded-2xl p-6 shadow-2xl relative animate-in fade-in zoom-in-95 duration-200">
-            <button 
-              onClick={() => setIsDialogOpen(false)}
-              className="absolute top-4 right-4 text-muted-foreground hover:text-foreground p-1 rounded-lg transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="mb-5">
-              <h2 className="text-xl font-semibold mb-1">Create New Course</h2>
-              <p className="text-xs text-muted-foreground">Enter a title and description to start building your new course.</p>
-            </div>
-
-            <form onSubmit={handleCreateCourse} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Course Title *</label>
-                <input 
-                  type="text" 
-                  required
-                  placeholder="e.g. Masterclass in Web Development"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full h-10 px-3 bg-background border border-border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">Description (Optional)</label>
-                <textarea 
-                  placeholder="What will students learn in this course?"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full h-24 p-3 bg-background border border-border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors resize-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <Button 
-                  type="button" 
-                  variant="outline" 
-                  onClick={() => setIsDialogOpen(false)}
-                  disabled={isCreating}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={isCreating || !title.trim()} className="gap-2">
-                  {isCreating ? (
-                    <>
-                      <LoaderCircle className="w-4 h-4 animate-spin" />
-                      Creating...
-                    </>
-                  ) : (
-                    'Create Course'
-                  )}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {role ? <CreateCourseDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={(id) => router.push(`/courses/${id}/builder`)} /> : null}
+      <ConfirmDialog open={toDelete !== null} onOpenChange={(o) => !o && setToDelete(null)} title={`Delete "${toDelete?.title ?? ""}"?`} description="The course, its modules, lessons and enrollments will be permanently removed." confirmLabel="Delete course" pending={del.isPending} error={del.error} onConfirm={() => toDelete && del.mutate(toDelete)} />
     </div>
   )
 }
 
+function CreateCourseDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (id: string) => void }) {
+  const qc = useQueryClient()
+  const [title, setTitle] = React.useState("")
+  const [description, setDescription] = React.useState("")
+  const [type, setType] = React.useState("SELF_PACED")
+  const create = useMutation({
+    mutationFn: () => api.courses.create({ title: title.trim(), description: description.trim() || undefined, type }),
+    onSuccess: (c) => { void qc.invalidateQueries({ queryKey: ["courses"] }); setTitle(""); setDescription(""); onOpenChange(false); onCreated(c.id) },
+  })
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>New course</DialogTitle>
+          <DialogDescription>You can add modules and lessons in the builder next.</DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (title.trim() && !create.isPending) create.mutate() }}>
+          <Field label="Title" htmlFor="new-course-title"><input id="new-course-title" className={inputClass} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} autoFocus required /></Field>
+          <Field label="Description (optional)" htmlFor="new-course-desc"><textarea id="new-course-desc" rows={3} className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+          <Field label="Type" htmlFor="new-course-type">
+            <select id="new-course-type" className={inputClass} value={type} onChange={(e) => setType(e.target.value)}>
+              <option value="SELF_PACED">Self-paced</option><option value="LIVE_CLASS">Live class</option><option value="COMPLIANCE">Compliance</option>
+            </select>
+          </Field>
+          <FormError error={create.error} />
+          <SubmitButton pending={create.isPending} pendingLabel="Creating..." disabled={!title.trim()}>Create course</SubmitButton>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

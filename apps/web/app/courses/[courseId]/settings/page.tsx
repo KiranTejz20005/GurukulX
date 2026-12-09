@@ -1,104 +1,89 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { useParams } from "next/navigation"
-import { Save, Image as ImageIcon, Globe, Lock, Unlock } from "lucide-react"
+import * as React from "react"
+import { useParams, useRouter } from "next/navigation"
+import { Save } from "lucide-react"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { api, type Course } from "@/lib/api"
+import { ConfirmDialog, Field, FormError, PageHeader, QueryState, SubmitButton, inputClass, useRole } from "@/components/page/kit"
+import { courseKey, useCourse } from "@/components/builder/hooks"
 
 export default function CourseSettingsPage() {
-  const params = useParams()
-  const [loading, setLoading] = useState(false)
-  const [courseTitle, setCourseTitle] = useState("")
-  const [description, setDescription] = useState("")
-  const [isPublic, setIsPublic] = useState(false)
-
-  // Mock initial data fetch
-  useEffect(() => {
-    setCourseTitle(params.courseId ? String(params.courseId).replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase()) : "")
-    setDescription("Master the fundamentals and build production-ready applications with this comprehensive, step-by-step guide.")
-  }, [params.courseId])
-
-  const handleSave = async () => {
-    setLoading(true)
-    await new Promise(r => setTimeout(r, 1000))
-    setLoading(false)
-  }
-
+  const { courseId } = useParams<{ courseId: string }>()
+  const query = useCourse(courseId)
   return (
-    <div className="flex-1 overflow-y-auto p-8 bg-background">
-      <div className="max-w-3xl mx-auto space-y-8">
-        
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-foreground">Course Settings</h1>
-            <p className="text-sm text-muted-foreground mt-1">Manage your course configuration and visibility.</p>
-          </div>
-          <button 
-            onClick={handleSave}
-            disabled={loading}
-            className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-50"
-          >
-            <Save className="w-4 h-4" />
-            {loading ? "Saving..." : "Save Changes"}
-          </button>
-        </div>
-
-        <div className="bg-card border border-border rounded-xl p-6 space-y-6">
-          <h2 className="text-lg font-semibold text-foreground border-b border-border pb-4">General Information</h2>
-          
-          <div>
-            <label className="block text-sm font-medium text-foreground mb-1">Course Title</label>
-            <input 
-              type="text" 
-              value={courseTitle}
-              onChange={(e) => setCourseTitle(e.target.value)}
-              className="w-full bg-background border border-border rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-primary"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-foreground mb-1">Description</label>
-            <textarea 
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="w-full bg-background border border-border rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:border-primary h-32 resize-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-foreground mb-2">Course Thumbnail</label>
-            <div className="border-2 border-dashed border-border rounded-xl p-8 flex flex-col items-center justify-center text-muted-foreground hover:bg-muted/50 hover:border-primary/50 cursor-pointer transition-colors">
-              <ImageIcon className="w-8 h-8 mb-4 opacity-50" />
-              <p className="text-sm font-medium text-foreground">Click to upload or drag and drop</p>
-              <p className="text-xs mt-1">SVG, PNG, JPG or GIF (max. 800x400px)</p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-card border border-border rounded-xl p-6 space-y-6">
-          <h2 className="text-lg font-semibold text-foreground border-b border-border pb-4">Access & Visibility</h2>
-          
-          <div className="flex items-center justify-between p-4 border border-border rounded-lg bg-muted/30">
-            <div className="flex items-start gap-3">
-              <div className={`mt-1 p-2 rounded-md ${isPublic ? 'bg-green-500/10 text-green-500' : 'bg-muted text-muted-foreground'}`}>
-                {isPublic ? <Globe className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
-              </div>
-              <div>
-                <h3 className="font-semibold text-foreground">Public Status</h3>
-                <p className="text-sm text-muted-foreground mt-1">
-                  {isPublic ? "Your course is live and visible to the public." : "Your course is currently hidden from the public catalog."}
-                </p>
-              </div>
-            </div>
-            <button 
-              onClick={() => setIsPublic(!isPublic)}
-              className="px-4 py-2 border border-border bg-background rounded-lg text-sm font-medium hover:bg-muted transition-colors"
-            >
-              {isPublic ? "Unpublish" : "Publish"}
-            </button>
-          </div>
-        </div>
-
+    <div className="flex-1 overflow-y-auto p-8">
+      <div className="mx-auto max-w-3xl space-y-6">
+        <PageHeader title="Course settings" description="Title, description, type and visibility." />
+        <QueryState query={query}>{query.data ? <SettingsForm course={query.data} /> : null}</QueryState>
       </div>
     </div>
+  )
+}
+
+function SettingsForm({ course }: { course: Course }) {
+  const qc = useQueryClient()
+  const router = useRouter()
+  const { isStaff } = useRole()
+  const [title, setTitle] = React.useState(course.title)
+  const [description, setDescription] = React.useState(course.description ?? "")
+  const [type, setType] = React.useState(course.type ?? "SELF_PACED")
+  const [confirmDelete, setConfirmDelete] = React.useState(false)
+
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: courseKey(course.id) })
+    void qc.invalidateQueries({ queryKey: ["courses"] })
+  }
+  const save = useMutation({
+    mutationFn: () => api.courses.update(course.id, { title: title.trim(), description, type }),
+    onSuccess: invalidate,
+  })
+  const publish = useMutation({ mutationFn: (p: boolean) => api.courses.setPublished(course.id, p), onSuccess: invalidate })
+  const del = useMutation({ mutationFn: () => api.courses.delete(course.id), onSuccess: () => { void qc.invalidateQueries({ queryKey: ["courses"] }); router.push("/courses") } })
+
+  return (
+    <>
+      <form
+        className="space-y-5 rounded-xl border border-border bg-card p-6"
+        onSubmit={(e) => { e.preventDefault(); if (title.trim() && !save.isPending) save.mutate() }}
+      >
+        <Field label="Course title" htmlFor="course-title">
+          <input id="course-title" className={inputClass} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} disabled={!isStaff} />
+        </Field>
+        <Field label="Description" htmlFor="course-description">
+          <textarea id="course-description" rows={5} className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} disabled={!isStaff} />
+        </Field>
+        <Field label="Course type" htmlFor="course-type">
+          <select id="course-type" className={inputClass} value={type} onChange={(e) => setType(e.target.value as typeof type)} disabled={!isStaff}>
+            <option value="SELF_PACED">Self-paced</option>
+            <option value="LIVE_CLASS">Live class</option>
+            <option value="COMPLIANCE">Compliance</option>
+          </select>
+        </Field>
+        <FormError error={save.error} />
+        {save.isSuccess ? <p role="status" className="text-sm text-green-600">Saved.</p> : null}
+        {isStaff ? <SubmitButton pending={save.isPending} pendingLabel="Saving..."><Save aria-hidden /> Save changes</SubmitButton> : null}
+      </form>
+
+      {isStaff ? (
+        <section className="space-y-3 rounded-xl border border-border bg-card p-6" aria-labelledby="visibility-h">
+          <h2 id="visibility-h" className="text-lg font-semibold">Visibility</h2>
+          <p className="text-sm text-muted-foreground">{course.published ? "This course is published and visible to learners." : "This course is a draft and hidden from learners."}</p>
+          <FormError error={publish.error} />
+          <button type="button" disabled={publish.isPending} onClick={() => publish.mutate(!course.published)} className="rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50">
+            {course.published ? "Unpublish" : "Publish"}
+          </button>
+        </section>
+      ) : null}
+
+      {isStaff ? (
+        <section className="space-y-3 rounded-xl border border-destructive/30 p-6" aria-labelledby="danger-h">
+          <h2 id="danger-h" className="text-lg font-semibold text-destructive">Danger zone</h2>
+          <p className="text-sm text-muted-foreground">Deleting the course removes its modules, lessons and enrollments permanently.</p>
+          <button type="button" onClick={() => setConfirmDelete(true)} className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground hover:bg-destructive/90">Delete course</button>
+          <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete} title={`Delete "${course.title}"?`} confirmLabel="Delete course" pending={del.isPending} error={del.error} onConfirm={() => del.mutate()} />
+        </section>
+      ) : null}
+    </>
   )
 }

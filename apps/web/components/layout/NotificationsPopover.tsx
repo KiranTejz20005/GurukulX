@@ -7,7 +7,6 @@ import {
   Sparkles,
   BookOpen,
   Users,
-  Zap,
   ShieldAlert,
   Trash2,
   Check,

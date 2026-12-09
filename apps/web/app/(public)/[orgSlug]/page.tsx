@@ -2,135 +2,60 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { Search, Filter, BookOpen, Clock, Star, PlayCircle, Loader2, Sparkles } from "lucide-react"
+import { BookOpen, Search } from "lucide-react"
+import { useQuery } from "@tanstack/react-query"
 import { api } from "@/lib/api"
+import { EmptyState, ErrorState, ListSkeleton } from "@/components/page/kit"
+import { usePublicOrg } from "@/components/learn/public"
+
+interface PublicCourse { id: string; slug: string; title: string; description?: string | null; instructorName?: string | null; moduleCount: number; lessonCount: number; tags?: Array<{ name?: string; tag?: { name: string } }> }
 
 export default function AcademyHomePage({ params }: { params: Promise<{ orgSlug: string }> }) {
   const { orgSlug } = React.use(params)
+  const [search, setSearch] = React.useState("")
+  const q = React.useDeferredValue(search.trim())
+  const org = usePublicOrg(orgSlug)
+  const courses = useQuery({ queryKey: ["public", "courses", orgSlug, q], queryFn: () => api.public.getCourses(orgSlug, q || undefined), retry: false })
 
-  const [courses, setCourses] = React.useState<any[]>([])
-  const [loading, setLoading] = React.useState(true)
-  const [searchQuery, setSearchQuery] = React.useState("")
-
+  // One landing view per page load; failures are irrelevant to the visitor.
   React.useEffect(() => {
-    api.courses.getAll()
-      .then((data) => {
-        setCourses(Array.isArray(data) ? data : [])
-        setLoading(false)
-      })
-      .catch((err) => {
-        console.error("Failed to load catalog courses", err)
-        setLoading(false)
-      })
-  }, [])
+    api.analytics.track(orgSlug, [{ eventType: "landing_view" }]).catch(() => undefined)
+  }, [orgSlug])
 
-  const formattedOrgName = (!orgSlug || orgSlug.toLowerCase() === 'demo')
-    ? "GurukulX"
-    : orgSlug.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase())
-
-  const filteredCourses = courses.filter(c => {
-    if (!searchQuery.trim()) return true
-    return (c.title || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-           (c.description || "").toLowerCase().includes(searchQuery.toLowerCase())
-  })
+  const brand = org.data?.branding ?? {}
+  const items = (courses.data?.items ?? []) as PublicCourse[]
+  const name = brand.displayName || org.data?.name || orgSlug
 
   return (
-    <div className="flex-1 w-full flex flex-col bg-background text-foreground">
-      {/* Hero Section */}
-      <section className="relative overflow-hidden bg-gradient-to-b from-primary/15 via-background to-background py-20 px-4 md:px-6 border-b border-border/50">
-        <div className="max-w-5xl mx-auto text-center space-y-6">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-xs font-semibold text-primary">
-            <Sparkles className="w-3.5 h-3.5" /> Official Learning Portal
-          </div>
-
-          <h1 className="text-4xl md:text-6xl font-extrabold tracking-tight text-foreground leading-tight">
-            Welcome to {formattedOrgName}
-          </h1>
-
-          <p className="text-lg md:text-xl text-muted-foreground max-w-2xl mx-auto leading-relaxed">
-            Master new skills with interactive courses, structured pathways, and hands-on evaluations.
-          </p>
-
-          <div className="max-w-md mx-auto relative pt-4">
-            <Search className="absolute left-4 top-1/2 text-muted-foreground w-5 h-5 -translate-y-1/2 pointer-events-none" />
-            <input 
-              type="text" 
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search courses..."
-              className="w-full bg-card border border-border rounded-full py-3.5 pl-12 pr-6 text-sm text-foreground shadow-lg focus:outline-none focus:ring-2 focus:ring-primary/40 placeholder:text-muted-foreground"
-            />
-          </div>
+    <div className="flex-1 bg-background text-foreground">
+      <section className="border-b border-border/50 bg-gradient-to-b from-primary/15 via-background to-background px-4 py-16 md:px-6">
+        <div className="mx-auto max-w-4xl space-y-4 text-center">
+          <h1 className="text-4xl font-extrabold tracking-tight md:text-5xl">{org.isLoading ? " " : `Welcome to ${name}`}</h1>
+          {brand.tagline ? <p className="mx-auto max-w-2xl text-lg text-muted-foreground">{brand.tagline}</p> : null}
         </div>
       </section>
-
-      {/* Catalog Section */}
-      <section className="py-12 px-4 md:px-6 max-w-7xl mx-auto w-full flex-1">
-        <div className="flex items-center justify-between mb-8">
-          <div>
-            <h2 className="text-2xl font-bold text-foreground">Course Catalog</h2>
-            <p className="text-xs text-muted-foreground mt-0.5">Explore available courses</p>
+      <section aria-labelledby="catalog-h" className="mx-auto max-w-7xl px-4 py-10 md:px-6">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <h2 id="catalog-h" className="text-2xl font-bold">Courses</h2>
+          <div className="relative w-full max-w-xs">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <label htmlFor="pub-search" className="sr-only">Search courses</label>
+            <input id="pub-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search courses" className="w-full rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
           </div>
         </div>
-
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-20 text-muted-foreground gap-3">
-            <Loader2 className="w-8 h-8 animate-spin text-primary" />
-            <p className="text-sm">Loading course catalog...</p>
-          </div>
-        ) : filteredCourses.length === 0 ? (
-          <div className="text-center py-20 border border-dashed border-border rounded-2xl bg-card/50 p-8 space-y-4">
-            <BookOpen className="w-12 h-12 mx-auto text-muted-foreground/40" />
-            <h3 className="text-lg font-semibold">No courses found</h3>
-            <p className="text-sm text-muted-foreground max-w-md mx-auto">
-              {searchQuery ? `No courses matching "${searchQuery}".` : "No courses have been published in this workspace yet."}
-            </p>
-          </div>
+        {courses.isLoading ? <ListSkeleton rows={3} label="Loading courses" /> : courses.isError ? <ErrorState error={courses.error} onRetry={() => void courses.refetch()} /> : items.length === 0 ? (
+          <EmptyState icon={<BookOpen className="h-8 w-8" />} title={q ? "No courses match your search" : "No courses published yet"} description={q ? "Try a different search." : "Check back soon."} />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-            {filteredCourses.map((course) => {
-              const moduleCount = course.modules?.length || 0
-              const thumbnail = course.thumbnail || "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=1200&auto=format&fit=crop"
-
-              return (
-                <Link 
-                  key={course.id} 
-                  href={`/${orgSlug}/course/${course.slug || course.id}`} 
-                  className="group flex flex-col bg-card border border-border rounded-2xl overflow-hidden hover:shadow-xl hover:border-primary/50 transition-all duration-300 hover:-translate-y-1"
-                >
-                  <div className="aspect-[16/9] relative overflow-hidden bg-muted">
-                    <img 
-                      src={thumbnail} 
-                      alt={course.title} 
-                      className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-500" 
-                    />
-                    <div className="absolute top-3 right-3 bg-background/90 backdrop-blur text-foreground px-3 py-1 rounded-full text-xs font-semibold shadow-xs">
-                      {course.published ? "Published" : "Draft"}
-                    </div>
-                  </div>
-
-                  <div className="p-6 flex flex-col flex-1 space-y-3">
-                    <h3 className="text-lg font-bold text-foreground line-clamp-2 group-hover:text-primary transition-colors">
-                      {course.title}
-                    </h3>
-                    
-                    <p className="text-xs text-muted-foreground line-clamp-2 flex-1 leading-relaxed">
-                      {course.description || "No description provided."}
-                    </p>
-                    
-                    <div className="flex items-center justify-between text-xs text-muted-foreground border-t border-border pt-4 mt-auto">
-                      <span className="flex items-center gap-1.5 font-medium">
-                        <BookOpen className="w-4 h-4 text-primary" /> {moduleCount} Modules
-                      </span>
-                      <span className="flex items-center gap-1 text-primary font-semibold group-hover:translate-x-0.5 transition-transform">
-                        View Course →
-                      </span>
-                    </div>
-                  </div>
-                </Link>
-              )
-            })}
-          </div>
+          <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {items.map((c) => (
+              <li key={c.id} className="flex flex-col rounded-2xl border border-border bg-card p-5">
+                <h3 className="text-lg font-semibold"><Link href={`/${orgSlug}/course/${c.slug || c.id}`} className="hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{c.title}</Link></h3>
+                <p className="mt-1 line-clamp-3 flex-1 text-sm text-muted-foreground">{c.description || "No description."}</p>
+                <p className="mt-3 text-xs text-muted-foreground">{c.instructorName ? `${c.instructorName} - ` : ""}{c.moduleCount} modules, {c.lessonCount} lessons</p>
+                <Link href={`/${orgSlug}/course/${c.slug || c.id}`} className="mt-4 rounded-lg bg-primary px-4 py-2 text-center text-sm font-medium text-primary-foreground hover:bg-primary/90">View course</Link>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
     </div>

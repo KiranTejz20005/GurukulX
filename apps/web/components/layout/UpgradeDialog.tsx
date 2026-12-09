@@ -8,7 +8,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog"
-import { Rocket, Check, Sparkles, Zap, ShieldCheck, ArrowRight } from "lucide-react"
+import { Rocket, Check, ArrowRight } from "lucide-react"
 
 interface UpgradeDialogProps {
   open: boolean
@@ -73,15 +73,14 @@ export function UpgradeDialog({ open, onOpenChange }: UpgradeDialogProps) {
           >
             Maybe later
           </button>
-          <button
-            onClick={() => {
-              window.location.href = "/settings/billing"
-            }}
+          <a
+            href="mailto:support@gurukulx.dev?subject=GurukulX%20upgrade%20request"
+            onClick={() => onOpenChange(false)}
             className="flex items-center gap-2 px-5 py-2 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-all shadow-md cursor-pointer"
           >
             <span>Upgrade now</span>
             <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          </a>
         </div>
       </DialogContent>
     </Dialog>

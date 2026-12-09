@@ -12,19 +12,44 @@ import {
   HelpCircle,
   LogOut,
   Check,
+  Plus,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { useTheme, type Theme } from "@/hooks/useTheme"
+import { useAuth } from "@/providers/AuthProvider"
+import { useTheme } from "@/hooks/useTheme"
 import { FeedbackDialog } from "@/components/layout/FeedbackDialog"
+import { CreateWorkspaceDialog } from "@/components/layout/CreateWorkspaceDialog"
 import { WhatsNewDialog } from "@/components/layout/WhatsNewDialog"
 
 export function UserNavPopover() {
   const [isOpen, setIsOpen] = React.useState(false)
   const [openFeedback, setOpenFeedback] = React.useState(false)
   const [openWhatsNew, setOpenWhatsNew] = React.useState(false)
+  const [openCreateWs, setOpenCreateWs] = React.useState(false)
   const dropdownRef = React.useRef<HTMLDivElement>(null)
 
   const { theme, setTheme } = useTheme()
+  const { user, role, logout, workspaces, workspaceId, switchWorkspace } = useAuth()
+  const [switching, setSwitching] = React.useState<string | null>(null)
+  const [switchError, setSwitchError] = React.useState<string | null>(null)
+  const displayName = user?.name || user?.email || "Account"
+  const email = user?.email ?? ""
+  const initials = displayName.split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase() || "?"
+  const roleLabel = role ? role.charAt(0) + role.slice(1).toLowerCase() : ""
+
+  const onSwitch = async (id: string) => {
+    if (id === workspaceId) return
+    setSwitching(id)
+    setSwitchError(null)
+    try {
+      await switchWorkspace(id)
+      setIsOpen(false)
+    } catch {
+      setSwitchError("Could not switch workspace.")
+    } finally {
+      setSwitching(null)
+    }
+  }
 
   // Close on outside click
   React.useEffect(() => {
@@ -59,21 +84,54 @@ export function UserNavPopover() {
         <div className="absolute bottom-full mb-2 left-0 w-64 sm:w-72 rounded-2xl border border-border bg-popover/98 backdrop-blur-xl shadow-2xl p-1.5 z-50 animate-in fade-in-0 zoom-in-95 slide-in-from-bottom-2 duration-150">
           {/* User Profile Header */}
           <div className="flex items-center gap-3 p-2.5 rounded-xl bg-muted/30 border border-border/40">
-            <img
-              src="https://api.dicebear.com/7.x/avataaars/svg?seed=Kiran"
-              alt="Avatar"
-              className="w-9 h-9 rounded-full bg-muted border border-border/80 object-cover shrink-0"
-            />
+            <div aria-hidden className="w-9 h-9 rounded-full bg-primary/10 text-primary border border-border/80 flex items-center justify-center text-xs font-semibold shrink-0">
+              {initials}
+            </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold text-foreground truncate">
-                Kiran Teja
+                {displayName}
               </p>
               <p className="text-xs text-muted-foreground truncate">
-                kittuplayz123@gmail.com
+                {email}
               </p>
             </div>
           </div>
 
+          {workspaces.length > 1 ? (
+            <>
+              <div className="h-px bg-border/60 my-1.5" />
+              <div role="group" aria-label="Switch workspace" className="px-1">
+                <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Workspaces</p>
+                {workspaces.map((w) => (
+                  <button
+                    key={w.workspaceId}
+                    type="button"
+                    disabled={switching !== null}
+                    aria-current={w.workspaceId === workspaceId ? "true" : undefined}
+                    onClick={() => onSwitch(w.workspaceId)}
+                    className="flex items-center justify-between w-full px-2 py-1.5 rounded-lg text-xs text-foreground hover:bg-muted/60 disabled:opacity-60 cursor-pointer text-left"
+                  >
+                    <span className="truncate">{w.name}</span>
+                    {w.workspaceId === workspaceId ? <Check className="w-3.5 h-3.5 text-primary" aria-hidden /> : null}
+                  </button>
+                ))}
+                <p role="alert" className="px-2 text-xs text-destructive">{switchError}</p>
+              </div>
+            </>
+          ) : null}
+
+          <div className="h-px bg-border/60 my-1.5" />
+          <button
+            type="button"
+            onClick={() => {
+              setIsOpen(false)
+              setOpenCreateWs(true)
+            }}
+            className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors cursor-pointer text-left"
+          >
+            <Plus className="w-4 h-4 shrink-0" aria-hidden />
+            <span>Create workspace</span>
+          </button>
           <div className="h-px bg-border/60 my-1.5" />
 
           {/* Theme Selector Segmented Control */}
@@ -175,7 +233,7 @@ export function UserNavPopover() {
           <button
             onClick={() => {
               setIsOpen(false)
-              window.location.href = "/auth/login"
+              void logout()
             }}
             className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer text-left"
           >
@@ -197,20 +255,19 @@ export function UserNavPopover() {
             : "hover:bg-sidebar-accent"
         )}
       >
-        <img
-          src="https://api.dicebear.com/7.x/avataaars/svg?seed=Kiran"
-          alt="Avatar"
-          className="w-8 h-8 rounded-full bg-zinc-800 border border-border/80 flex-shrink-0 object-cover"
-        />
+        <div aria-hidden className="w-8 h-8 rounded-full bg-primary/10 text-primary border border-border/80 flex-shrink-0 flex items-center justify-center text-xs font-semibold">
+          {initials}
+        </div>
         <div className="flex-1 min-w-0 group-data-[collapsible=icon]:hidden">
-          <p className="text-sm font-medium text-foreground truncate">Kiran Teja</p>
-          <p className="text-xs text-muted-foreground truncate">Admin</p>
+          <p className="text-sm font-medium text-foreground truncate">{displayName}</p>
+          <p className="text-xs text-muted-foreground truncate">{roleLabel}</p>
         </div>
         <ChevronsUpDown className="w-4 h-4 text-muted-foreground ml-auto group-data-[collapsible=icon]:hidden shrink-0" />
       </button>
 
       {/* Modals for Feedback and What's New */}
       <FeedbackDialog open={openFeedback} onOpenChange={setOpenFeedback} />
+      <CreateWorkspaceDialog open={openCreateWs} onOpenChange={setOpenCreateWs} />
       <WhatsNewDialog open={openWhatsNew} onOpenChange={setOpenWhatsNew} />
     </div>
   )

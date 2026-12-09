@@ -3,103 +3,31 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ArrowLeft, Loader2, Send } from "lucide-react"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api"
+import { Field, FormError, PageHeader, RoleGate, SubmitButton, inputClass } from "@/components/page/kit"
 
-export default function NewCommunityQuestionPage() {
+export default function NewForumPage() {
   const router = useRouter()
+  const qc = useQueryClient()
   const [title, setTitle] = React.useState("")
-  const [details, setDetails] = React.useState("")
-  const [isPosting, setIsPosting] = React.useState(false)
-  const [errorMessage, setErrorMessage] = React.useState("")
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!title.trim()) return
-
-    setIsPosting(true)
-    setErrorMessage("")
-
-    try {
-      await api.forums.create({
-        title: title.trim(),
-        description: details.trim()
-      })
-      router.push("/community")
-    } catch (err) {
-      console.error("Failed to post question to community", err)
-      // Fallback demo redirection
-      setErrorMessage("Failed to post question to backend API.")
-      setTimeout(() => {
-        router.push("/community")
-      }, 1000)
-    } finally {
-      setIsPosting(false)
-    }
-  }
-
+  const [description, setDescription] = React.useState("")
+  const create = useMutation({
+    mutationFn: () => api.forums.create({ title: title.trim(), description: description.trim() || undefined }),
+    onSuccess: (f) => { void qc.invalidateQueries({ queryKey: ["forums"] }); router.push(`/community/${f.id}`) },
+  })
   return (
-    <div className="p-8 max-w-[800px] mx-auto text-foreground">
-      <Link href="/community" className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground hover:text-foreground mb-8 transition-colors">
-        <ArrowLeft className="w-4 h-4" />
-        Back to Community
-      </Link>
-      
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold text-foreground mb-1">Ask the Community</h1>
-        <p className="text-xs text-muted-foreground">Post a question to be answered by your organization's members.</p>
-      </div>
-
-      <div className="bg-card border border-border rounded-2xl p-8 shadow-sm">
-        <form onSubmit={handleSubmit} className="space-y-6">
-          {errorMessage && (
-            <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-400 rounded-xl text-xs">
-              {errorMessage}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-semibold text-foreground mb-2">Question Title *</label>
-            <input 
-              type="text" 
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. How do I configure custom domains for student portals?" 
-              className="w-full h-11 px-4 bg-background border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors placeholder:text-muted-foreground"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-foreground mb-2">Details & Context</label>
-            <textarea 
-              rows={6}
-              value={details}
-              onChange={(e) => setDetails(e.target.value)}
-              placeholder="Provide background information or error details..." 
-              className="w-full p-4 bg-background border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors placeholder:text-muted-foreground resize-none leading-relaxed"
-            />
-          </div>
-
-          <div className="pt-4 flex items-center justify-end gap-3 border-t border-border">
-            <Link 
-              href="/community" 
-              className="px-5 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
-            >
-              Cancel
-            </Link>
-            
-            <button 
-              type="submit"
-              disabled={isPosting || !title.trim()}
-              className="flex items-center gap-2 px-6 py-2.5 text-xs font-semibold text-primary-foreground bg-primary rounded-xl hover:bg-primary/90 transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isPosting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-              {isPosting ? "Posting..." : "Post Question"}
-            </button>
-          </div>
+    <RoleGate roles={["ADMIN", "INSTRUCTOR"]} fallback="notice">
+      <div className="mx-auto max-w-xl">
+        <Link href="/community" className="mb-4 inline-block text-xs font-medium text-muted-foreground hover:text-foreground">Back to community</Link>
+        <PageHeader title="New forum" />
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (title.trim() && !create.isPending) create.mutate() }}>
+          <Field label="Title" htmlFor="f-title"><input id="f-title" required maxLength={200} className={inputClass} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+          <Field label="Description (optional)" htmlFor="f-desc"><textarea id="f-desc" rows={3} className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+          <FormError error={create.error} />
+          <SubmitButton pending={create.isPending} pendingLabel="Creating...">Create forum</SubmitButton>
         </form>
       </div>
-    </div>
+    </RoleGate>
   )
 }
