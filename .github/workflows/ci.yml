@@ -1,0 +1,237 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, cms]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  JWT_SECRET: ci-secret-ci-secret-ci-secret-ci-secret-123456
+  POSTGRES_URL_BASE: postgresql://gurukulx:gurukulx@localhost:5432
+
+jobs:
+  install:
+    name: Install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema packages/database/prisma/schema.prisma
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema packages/database/prisma/schema.prisma
+      - run: npm run lint
+
+  check-types:
+    name: Type check
+    runs-on: ubuntu-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema packages/database/prisma/schema.prisma
+      - run: npm run check-types
+
+  api-tests:
+    name: API unit + e2e tests
+    runs-on: ubuntu-latest
+    needs: install
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gurukulx
+          POSTGRES_PASSWORD: gurukulx
+          POSTGRES_DB: gurukulx
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U gurukulx" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://gurukulx:gurukulx@localhost:5432/gurukulx
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema packages/database/prisma/schema.prisma
+      - run: npm run db:migrate:deploy
+      - run: npm run test -w api
+      - run: npm run test:e2e -w api
+
+  web-tests:
+    name: Web unit tests
+    runs-on: ubuntu-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run test -w web
+
+  build:
+    name: Build (api + web)
+    runs-on: ubuntu-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema packages/database/prisma/schema.prisma
+      - run: npm run build -w api
+      - run: npm run build -w web
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:3005
+
+  migrations:
+    name: Migrations (clean deploy + drift check)
+    runs-on: ubuntu-latest
+    needs: install
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gurukulx
+          POSTGRES_PASSWORD: gurukulx
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U gurukulx" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Create empty databases
+        run: |
+          PGPASSWORD=gurukulx psql -h localhost -U gurukulx -d postgres -c 'CREATE DATABASE clean_db' -c 'CREATE DATABASE shadow_db'
+      - name: Deploy all migrations on an empty database
+        run: npm run db:migrate:deploy
+        env:
+          DATABASE_URL: ${{ env.POSTGRES_URL_BASE }}/clean_db
+      - name: Schema must not drift from migrations
+        working-directory: packages/database
+        run: >
+          npx prisma migrate diff
+          --from-migrations prisma/migrations
+          --to-schema-datamodel prisma/schema.prisma
+          --shadow-database-url ${{ env.POSTGRES_URL_BASE }}/shadow_db
+          --exit-code
+        env:
+          DATABASE_URL: ${{ env.POSTGRES_URL_BASE }}/clean_db
+      - name: Seed twice (idempotency)
+        run: |
+          npm run db:seed
+          npm run db:seed
+        env:
+          DATABASE_URL: ${{ env.POSTGRES_URL_BASE }}/clean_db
+          SEED_ADMIN_PASSWORD: CiSeedPassw0rd!
+
+  docker:
+    name: Docker images
+    runs-on: ubuntu-latest
+    needs: [build]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: api
+          push: false
+          tags: gurukulx-api:ci
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web
+          push: false
+          build-args: NEXT_PUBLIC_API_URL=http://localhost:3005
+          tags: gurukulx-web:ci
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+  e2e:
+    name: Playwright E2E
+    runs-on: ubuntu-latest
+    needs: [build, api-tests]
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gurukulx
+          POSTGRES_PASSWORD: gurukulx
+          POSTGRES_DB: gurukulx_e2e
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U gurukulx" --health-interval 5s --health-timeout 5s --health-retries 10
+      mailpit:
+        image: axllent/mailpit:latest
+        ports: ['1025:1025', '8025:8025']
+    env:
+      E2E_DATABASE_URL: postgresql://gurukulx:gurukulx@localhost:5432/gurukulx_e2e
+      DATABASE_URL: postgresql://gurukulx:gurukulx@localhost:5432/gurukulx_e2e
+      E2E_SMTP_PORT: '1025'
+      E2E_MAILPIT_URL: http://localhost:8025
+      E2E_S3_ENDPOINT: http://localhost:9000
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Start MinIO (S3)
+        run: >
+          docker run -d --name minio -p 9000:9000
+          -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=minio12345
+          minio/minio server /data
+      - run: npm ci
+      - run: npx prisma generate --schema packages/database/prisma/schema.prisma
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
