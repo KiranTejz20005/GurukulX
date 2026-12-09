@@ -1,39 +1,88 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Put,
+} from '@nestjs/common';
 import { ModulesService } from './modules.service';
 import { CreateModuleDto } from './dto/create-module.dto';
 import { UpdateModuleDto } from './dto/update-module.dto';
+import { ReorderModuleDto, ReorderModulesDto } from './dto/reorder-module.dto';
+import { CurrentUser, Roles } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
 
 @Controller('courses/:courseId/modules')
 export class ModulesController {
-  constructor(private readonly modulesService: ModulesService) {}
+  constructor(private readonly modules: ModulesService) {}
 
   @Post()
-  create(@Param('courseId') courseId: string, @Body() createModuleDto: CreateModuleDto) {
-    return this.modulesService.create({ ...createModuleDto, courseId });
+  @Roles('INSTRUCTOR')
+  create(
+    @Param('courseId') courseId: string,
+    @Body() dto: CreateModuleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.modules.create(user, courseId, dto);
   }
 
   @Get()
-  findAll(@Param('courseId') courseId: string) {
-    return this.modulesService.findAll(courseId);
+  findAll(@Param('courseId') courseId: string, @CurrentUser() user: AuthUser) {
+    return this.modules.findAll(user, courseId);
+  }
+
+  /** Bulk reorder; must be declared before ':id' routes. */
+  @Put('reorder')
+  @Roles('INSTRUCTOR')
+  reorderAll(
+    @Param('courseId') courseId: string,
+    @Body() dto: ReorderModulesDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.modules.reorderAll(user, courseId, dto.moduleIds);
   }
 
   @Get(':id')
-  findOne(@Param('courseId') courseId: string, @Param('id') id: string) {
-    return this.modulesService.findOne(id, courseId);
+  findOne(
+    @Param('courseId') courseId: string,
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.modules.findOne(user, courseId, id);
   }
 
   @Patch(':id')
-  update(@Param('courseId') courseId: string, @Param('id') id: string, @Body() updateModuleDto: UpdateModuleDto) {
-    return this.modulesService.update(id, courseId, updateModuleDto);
+  @Roles('INSTRUCTOR')
+  update(
+    @Param('courseId') courseId: string,
+    @Param('id') id: string,
+    @Body() dto: UpdateModuleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.modules.update(user, courseId, id, dto);
   }
 
   @Patch(':id/reorder')
-  reorder(@Param('courseId') courseId: string, @Param('id') id: string, @Body('order') order: number) {
-    return this.modulesService.reorder(id, courseId, order);
+  @Roles('INSTRUCTOR')
+  reorder(
+    @Param('courseId') courseId: string,
+    @Param('id') id: string,
+    @Body() dto: ReorderModuleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.modules.reorder(user, courseId, id, dto.order);
   }
 
   @Delete(':id')
-  remove(@Param('courseId') courseId: string, @Param('id') id: string) {
-    return this.modulesService.remove(id, courseId);
+  @Roles('INSTRUCTOR')
+  remove(
+    @Param('courseId') courseId: string,
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.modules.remove(user, courseId, id);
   }
 }

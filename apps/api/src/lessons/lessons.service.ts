@@ -1,139 +1,327 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { CreateLessonDto } from './dto/create-lesson.dto';
-import { UpdateLessonDto } from './dto/update-lesson.dto';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import type { AuthUser } from '../auth/auth.types';
+import {
+  AssignmentDto,
+  CreateLessonDto,
+  QuizDto,
+} from './dto/create-lesson.dto';
+import { UpdateLessonDto } from './dto/update-lesson.dto';
+import { isStaff } from '../common/lms/roles';
+import { parseQuestions } from '../common/lms/quiz';
+
+const outlineLesson = {
+  id: true,
+  moduleId: true,
+  title: true,
+  type: true,
+  order: true,
+  isPublished: true,
+} as const;
+type Tx = Prisma.TransactionClient;
 
 @Injectable()
 export class LessonsService {
   constructor(private prisma: PrismaService) {}
 
-  async create(createLessonDto: CreateLessonDto & { moduleId: string, type: 'VIDEO' | 'TEXT' | 'QUIZ' | 'ASSIGNMENT' }) {
-    const highestOrderLesson = await this.prisma.lesson.findFirst({
-      where: { moduleId: createLessonDto.moduleId },
-      orderBy: { order: 'desc' },
-    });
-    
-    const newOrder = highestOrderLesson ? highestOrderLesson.order + 1 : 0;
-
-    return this.prisma.lesson.create({
-      data: {
-        title: createLessonDto.title,
-        moduleId: createLessonDto.moduleId,
-        type: createLessonDto.type || 'TEXT',
-        order: newOrder,
-        content: createLessonDto.content,
-        videoUrl: createLessonDto.videoUrl,
+  /** Module reachable through the caller's workspace (students: published course only). */
+  private async module(
+    user: AuthUser,
+    moduleId: string,
+    tx: Tx | PrismaService = this.prisma,
+  ) {
+    const m = await tx.module.findFirst({
+      where: {
+        id: moduleId,
+        course: {
+          workspaceId: user.workspaceId,
+          ...(isStaff(user) ? {} : { published: true }),
+        },
       },
+      select: { id: true, courseId: true },
     });
+    if (!m) throw new NotFoundException('Module not found');
+    return m;
   }
 
-  async findAll(moduleId: string) {
-    return this.prisma.lesson.findMany({
-      where: { moduleId },
-      orderBy: { order: 'asc' },
-    });
-  }
-
-  async findOne(id: string, moduleId: string) {
-    const lesson = await this.prisma.lesson.findFirst({
-      where: { id, moduleId },
-      include: {
-        quiz: true,
-        assignment: true,
-      },
-    });
-
-    if (!lesson) {
-      throw new NotFoundException(`Lesson with ID ${id} not found`);
-    }
-
-    return lesson;
-  }
-
-  async update(id: string, moduleId: string, updateLessonDto: UpdateLessonDto) {
-    return this.prisma.lesson.update({
-      where: { id, moduleId },
-      data: updateLessonDto,
-    });
-  }
-
-  async remove(id: string, moduleId: string) {
-    return this.prisma.lesson.delete({
-      where: { id, moduleId },
-    });
-  }
-
-  // Quiz submission & auto-grading
-  async submitQuiz(lessonId: string, userId: string, answers: Record<string, string>) {
-    const quiz = await this.prisma.quiz.findUnique({
-      where: { lessonId },
-    });
-
-    if (!quiz) {
-      throw new NotFoundException(`Quiz not found for lesson ID ${lessonId}`);
-    }
-
-    const questions = JSON.parse(quiz.questions || '[]');
-    let totalPoints = 0;
-    let score = 0;
-
-    for (const q of questions) {
-      const qPoints = q.points || 10;
-      totalPoints += qPoints;
-      const studentAnswer = answers[q.id];
-      if (studentAnswer && studentAnswer.trim().toLowerCase() === String(q.correctAnswer).trim().toLowerCase()) {
-        score += qPoints;
+  private buildQuiz(dto: QuizDto) {
+    const questions = dto.questions.map((q) => {
+      const ca = q.correctAnswer;
+      const ok =
+        typeof ca === 'string'
+          ? ca.trim() !== ''
+          : Array.isArray(ca) &&
+            ca.length > 0 &&
+            ca.every((x) => typeof x === 'string' && x.trim() !== '');
+      if (!ok)
+        throw new BadRequestException(
+          `Question "${q.text}" needs a non-empty correctAnswer (string or string[])`,
+        );
+      if (q.options?.length) {
+        const answers = Array.isArray(ca) ? ca : [ca];
+        if (
+          !answers.every((a) =>
+            q.options!.some(
+              (o) => o.trim().toLowerCase() === a.trim().toLowerCase(),
+            ),
+          )
+        ) {
+          throw new BadRequestException(
+            `Question "${q.text}": correctAnswer must be one of its options`,
+          );
+        }
       }
-    }
-
-    const percentage = totalPoints > 0 ? Math.round((score / totalPoints) * 100) : 0;
-    const passed = percentage >= quiz.passingScore;
-
-    const attempt = await this.prisma.quizAttempt.create({
-      data: {
-        userId,
-        quizId: quiz.id,
-        score,
-        passed,
-      },
+      return {
+        id: q.id ?? randomUUID(),
+        text: q.text,
+        options: q.options ?? [],
+        correctAnswer: ca,
+        points: q.points ?? 10,
+      };
     });
-
+    if (new Set(questions.map((q) => q.id)).size !== questions.length)
+      throw new BadRequestException('Question ids must be unique');
     return {
-      attemptId: attempt.id,
-      score,
-      totalPoints,
-      percentage,
-      passed,
-      passingScore: quiz.passingScore,
-      submittedAt: attempt.id,
+      questions: JSON.stringify(questions),
+      passingScore: dto.passingScore ?? 70,
     };
   }
 
-  // Progress completion
-  async markProgress(lessonId: string, userId: string, completed: boolean) {
-    const existing = await this.prisma.progress.findUnique({
-      where: {
-        userId_lessonId: { userId, lessonId },
-      },
-    });
+  /** Staff view: lesson with the quiz parsed into an array (includes answers). */
+  private staffView<T extends { quiz?: { questions: string } | null }>(l: T) {
+    if (!l.quiz) return l;
+    return {
+      ...l,
+      quiz: { ...l.quiz, questions: parseQuestions(l.quiz.questions) },
+    };
+  }
 
-    if (existing) {
-      return this.prisma.progress.update({
-        where: { id: existing.id },
+  private async writeOrder(tx: Tx, ids: string[]) {
+    for (let i = 0; i < ids.length; i++)
+      await tx.lesson.update({ where: { id: ids[i] }, data: { order: i } });
+  }
+
+  async create(user: AuthUser, moduleId: string, dto: CreateLessonDto) {
+    const type = dto.type ?? 'TEXT';
+    if (dto.quiz && type !== 'QUIZ')
+      throw new BadRequestException('quiz is only allowed on QUIZ lessons');
+    if (dto.assignment && type !== 'ASSIGNMENT')
+      throw new BadRequestException(
+        'assignment is only allowed on ASSIGNMENT lessons',
+      );
+    const quiz = dto.quiz ? this.buildQuiz(dto.quiz) : undefined;
+
+    const id = await this.prisma.$transaction(async (tx) => {
+      await this.module(user, moduleId, tx);
+      const count = await tx.lesson.count({ where: { moduleId } });
+      const lesson = await tx.lesson.create({
         data: {
-          completed,
-          completedAt: completed ? new Date() : null,
+          moduleId,
+          title: dto.title.trim(),
+          type,
+          content: dto.content,
+          videoUrl: dto.videoUrl,
+          isPublished: dto.isPublished ?? false,
+          isPreview: dto.isPreview ?? false,
+          order: count,
+          ...(quiz ? { quiz: { create: quiz } } : {}),
+          ...(dto.assignment
+            ? {
+                assignment: {
+                  create: {
+                    prompt: dto.assignment.prompt,
+                    dueDate: dto.assignment.dueDate
+                      ? new Date(dto.assignment.dueDate)
+                      : null,
+                  },
+                },
+              }
+            : {}),
         },
       });
-    }
-
-    return this.prisma.progress.create({
-      data: {
-        userId,
-        lessonId,
-        completed,
-        completedAt: completed ? new Date() : null,
-      },
+      return lesson.id;
     });
+    return this.findOne(user, moduleId, id);
+  }
+
+  async findAll(user: AuthUser, moduleId: string) {
+    await this.module(user, moduleId);
+    if (isStaff(user)) {
+      const rows = await this.prisma.lesson.findMany({
+        where: { moduleId },
+        orderBy: { order: 'asc' },
+        include: { quiz: true, assignment: true },
+      });
+      return rows.map((l) => this.staffView(l));
+    }
+    return this.prisma.lesson.findMany({
+      where: { moduleId, isPublished: true },
+      orderBy: { order: 'asc' },
+      select: outlineLesson,
+    });
+  }
+
+  async findOne(user: AuthUser, moduleId: string, id: string) {
+    await this.module(user, moduleId);
+    if (isStaff(user)) {
+      const l = await this.prisma.lesson.findFirst({
+        where: { id, moduleId },
+        include: { quiz: true, assignment: true },
+      });
+      if (!l) throw new NotFoundException('Lesson not found');
+      return this.staffView(l);
+    }
+    const l = await this.prisma.lesson.findFirst({
+      where: { id, moduleId, isPublished: true },
+      select: outlineLesson,
+    });
+    if (!l) throw new NotFoundException('Lesson not found');
+    return l;
+  }
+
+  async update(
+    user: AuthUser,
+    moduleId: string,
+    id: string,
+    dto: UpdateLessonDto,
+  ) {
+    const { quiz, assignment, ...fields } = dto;
+    await this.prisma.$transaction(async (tx) => {
+      await this.module(user, moduleId, tx);
+      const existing = await tx.lesson.findFirst({ where: { id, moduleId } });
+      if (!existing) throw new NotFoundException('Lesson not found');
+      const type = fields.type ?? existing.type;
+      if (quiz && type !== 'QUIZ')
+        throw new BadRequestException('quiz is only allowed on QUIZ lessons');
+      if (assignment && type !== 'ASSIGNMENT')
+        throw new BadRequestException(
+          'assignment is only allowed on ASSIGNMENT lessons',
+        );
+      await tx.lesson.update({
+        where: { id },
+        data: {
+          ...fields,
+          ...(fields.title ? { title: fields.title.trim() } : {}),
+        },
+      });
+      if (quiz) {
+        const q = this.buildQuiz(quiz);
+        await tx.quiz.upsert({
+          where: { lessonId: id },
+          create: { lessonId: id, ...q },
+          update: q,
+        });
+      }
+      if (assignment) await this.upsertAssignment(tx, id, assignment);
+    });
+    return this.findOne(user, moduleId, id);
+  }
+
+  private upsertAssignment(tx: Tx, lessonId: string, a: AssignmentDto) {
+    const data = {
+      prompt: a.prompt,
+      dueDate: a.dueDate ? new Date(a.dueDate) : null,
+    };
+    return tx.assignment.upsert({
+      where: { lessonId },
+      create: { lessonId, ...data },
+      update: data,
+    });
+  }
+
+  async setQuiz(user: AuthUser, moduleId: string, id: string, dto: QuizDto) {
+    const q = this.buildQuiz(dto);
+    await this.prisma.$transaction(async (tx) => {
+      await this.module(user, moduleId, tx);
+      const l = await tx.lesson.findFirst({ where: { id, moduleId } });
+      if (!l) throw new NotFoundException('Lesson not found');
+      if (l.type !== 'QUIZ')
+        throw new BadRequestException('Lesson is not of type QUIZ');
+      await tx.quiz.upsert({
+        where: { lessonId: id },
+        create: { lessonId: id, ...q },
+        update: q,
+      });
+    });
+    return this.findOne(user, moduleId, id);
+  }
+
+  async setAssignment(
+    user: AuthUser,
+    moduleId: string,
+    id: string,
+    dto: AssignmentDto,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      await this.module(user, moduleId, tx);
+      const l = await tx.lesson.findFirst({ where: { id, moduleId } });
+      if (!l) throw new NotFoundException('Lesson not found');
+      if (l.type !== 'ASSIGNMENT')
+        throw new BadRequestException('Lesson is not of type ASSIGNMENT');
+      await this.upsertAssignment(tx, id, dto);
+    });
+    return this.findOne(user, moduleId, id);
+  }
+
+  async reorder(user: AuthUser, moduleId: string, id: string, order: number) {
+    await this.prisma.$transaction(async (tx) => {
+      await this.module(user, moduleId, tx);
+      const ids = (
+        await tx.lesson.findMany({
+          where: { moduleId },
+          orderBy: { order: 'asc' },
+          select: { id: true },
+        })
+      ).map((l) => l.id);
+      const from = ids.indexOf(id);
+      if (from < 0) throw new NotFoundException('Lesson not found');
+      ids.splice(from, 1);
+      ids.splice(Math.min(order, ids.length), 0, id);
+      await this.writeOrder(tx, ids);
+    });
+    return this.findAll(user, moduleId);
+  }
+
+  async reorderAll(user: AuthUser, moduleId: string, lessonIds: string[]) {
+    await this.prisma.$transaction(async (tx) => {
+      await this.module(user, moduleId, tx);
+      const existing = (
+        await tx.lesson.findMany({ where: { moduleId }, select: { id: true } })
+      ).map((l) => l.id);
+      if (
+        new Set(lessonIds).size !== lessonIds.length ||
+        lessonIds.length !== existing.length ||
+        !lessonIds.every((i) => existing.includes(i))
+      ) {
+        throw new BadRequestException(
+          'lessonIds must list every lesson of the module exactly once',
+        );
+      }
+      await this.writeOrder(tx, lessonIds);
+    });
+    return this.findAll(user, moduleId);
+  }
+
+  async remove(user: AuthUser, moduleId: string, id: string) {
+    await this.prisma.$transaction(async (tx) => {
+      await this.module(user, moduleId, tx);
+      const { count } = await tx.lesson.deleteMany({ where: { id, moduleId } });
+      if (!count) throw new NotFoundException('Lesson not found');
+      const ids = (
+        await tx.lesson.findMany({
+          where: { moduleId },
+          orderBy: { order: 'asc' },
+          select: { id: true },
+        })
+      ).map((l) => l.id);
+      await this.writeOrder(tx, ids);
+    });
+    return { id, deleted: true };
   }
 }
