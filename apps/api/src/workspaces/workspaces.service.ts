@@ -1,135 +1,217 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
-import { NotificationsService } from '../notifications/notifications.service';
+import type { AuthUser } from '../auth/auth.types';
+import {
+  CreateWorkspaceDto,
+  UpdateWorkspaceDto,
+} from './dto/create-workspace.dto';
+
+export function slugify(base: string): string {
+  const s = base
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return s.length >= 3 ? s : `workspace-${s}`.replace(/-$/, '');
+}
+
+function parseBranding(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+const isUniqueViolation = (e: unknown) =>
+  e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
 
 @Injectable()
 export class WorkspacesService {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly notifications: NotificationsService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
-  async create(data: { name: string; slug: string; customDomain?: string; branding?: string }) {
-    return this.prisma.workspace.create({
-      data: { name: data.name, slug: data.slug, customDomain: data.customDomain, branding: data.branding },
-    });
+  private shape(
+    w: {
+      id: string;
+      name: string;
+      slug: string;
+      customDomain: string | null;
+      branding: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+    role: string,
+  ) {
+    return {
+      id: w.id,
+      name: w.name,
+      slug: w.slug,
+      customDomain: w.customDomain,
+      branding: parseBranding(w.branding),
+      createdAt: w.createdAt,
+      updatedAt: w.updatedAt,
+      role,
+    };
   }
 
-  async findAll() {
-    return this.prisma.workspace.findMany({
+  private async freeSlug(base: string): Promise<string> {
+    const root = slugify(base);
+    for (let i = 0; i < 6; i++) {
+      const slug =
+        i === 0
+          ? root
+          : `${root.slice(0, 33)}-${randomBytes(2).toString('hex')}`;
+      if (!(await this.prisma.workspace.findUnique({ where: { slug } })))
+        return slug;
+    }
+    return `${root.slice(0, 27)}-${randomBytes(6).toString('hex')}`;
+  }
+
+  /** Creates a NEW workspace owned by the caller (ADMIN). The client then calls POST /auth/switch-workspace. */
+  async create(user: AuthUser, dto: CreateWorkspaceDto) {
+    if (user.apiKeyId)
+      throw new ForbiddenException('API keys cannot create workspaces');
+    const slug = dto.slug ?? (await this.freeSlug(dto.name));
+    try {
+      const ws = await this.prisma.$transaction(async (tx) => {
+        const w = await tx.workspace.create({ data: { name: dto.name, slug } });
+        await tx.workspaceMember.create({
+          data: { userId: user.id, workspaceId: w.id, role: 'ADMIN' },
+        });
+        return w;
+      });
+      return this.shape(ws, 'ADMIN');
+    } catch (e) {
+      if (isUniqueViolation(e))
+        throw new ConflictException('That slug is already taken');
+      throw e;
+    }
+  }
+
+  /** Only workspaces the caller is a member of. */
+  async listMine(userId: string) {
+    const rows = await this.prisma.workspaceMember.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'asc' },
       include: {
-        _count: { select: { members: true, courses: true, forums: true } },
-      },
-    });
-  }
-
-  async findOne(id: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(id);
-    const workspace = await this.prisma.workspace.findUnique({
-      where: { id: wsId },
-      include: { members: { include: { user: true } }, courses: true },
-    });
-    if (!workspace) throw new NotFoundException(`Workspace not found`);
-    return workspace;
-  }
-
-  async update(id: string, data: { name?: string; slug?: string; customDomain?: string; branding?: string }) {
-    const ws = await this.findOne(id);
-    return this.prisma.workspace.update({ where: { id: ws.id }, data });
-  }
-
-  async remove(id: string) {
-    const ws = await this.findOne(id);
-    return this.prisma.workspace.delete({ where: { id: ws.id } });
-  }
-
-  async addMember(workspaceId: string, userId: string, role: string = 'STUDENT') {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    const uId = await this.prisma.resolveUserId(userId);
-    const user = await this.prisma.user.findUnique({ where: { id: uId } });
-    const member = await this.prisma.workspaceMember.create({
-      data: { workspaceId: wsId, userId: uId, role },
-      include: { user: true },
-    });
-
-    // Fire MEMBER_JOINED notification
-    await this.notifications.create({
-      workspaceId: wsId,
-      type: 'MEMBER_JOINED',
-      title: 'New Member Joined',
-      message: `${user?.name || user?.email || 'A new user'} joined the workspace as ${role}.`,
-      link: `/audience`,
-      actorName: user?.name || undefined,
-      actorEmail: user?.email,
-    });
-
-    return member;
-  }
-
-  async getSetupProgress(workspaceId: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    const workspace = await this.prisma.workspace.findUnique({
-      where: { id: wsId },
-      include: {
-        courses: {
-          include: {
-            modules: {
-              include: {
-                lessons: true,
-              },
-            },
-          },
+        workspace: {
+          include: { _count: { select: { members: true, courses: true } } },
         },
-        members: true,
       },
     });
+    return rows.map((m) => ({
+      ...this.shape(m.workspace, m.role),
+      memberCount: m.workspace._count.members,
+      courseCount: m.workspace._count.courses,
+    }));
+  }
 
-    if (!workspace) {
-      return {
-        completedCount: 1,
-        totalCount: 6,
-        percentage: 17,
-        workspace: { id: wsId, name: "GurukulX Academy", slug: "gurukulx" },
-      };
+  async getCurrent(user: AuthUser) {
+    const w = await this.prisma.workspace.findUnique({
+      where: { id: user.workspaceId },
+      include: { _count: { select: { members: true, courses: true } } },
+    });
+    if (!w) throw new NotFoundException('Workspace not found');
+    return {
+      ...this.shape(w, user.role),
+      memberCount: w._count.members,
+      courseCount: w._count.courses,
+    };
+  }
+
+  async updateCurrent(user: AuthUser, dto: UpdateWorkspaceDto) {
+    const data: Prisma.WorkspaceUpdateInput = {};
+    if (dto.name !== undefined) data.name = dto.name;
+    if (dto.slug !== undefined) data.slug = dto.slug;
+    if (dto.customDomain !== undefined) data.customDomain = dto.customDomain;
+    if (dto.branding !== undefined) {
+      const json = dto.branding === null ? null : JSON.stringify(dto.branding);
+      if (json && json.length > 8000)
+        throw new BadRequestException('branding is too large');
+      data.branding = json;
     }
-
-    const hasProfile = true; // logged in
-    const hasOrg = Boolean(workspace.name && workspace.slug);
-    const hasCourse = workspace.courses.length > 0;
-    
-    let hasLesson = false;
-    let hasExercise = false;
-    let hasPublished = false;
-
-    for (const c of workspace.courses) {
-      if (c.published) hasPublished = true;
-      for (const m of c.modules) {
-        if (m.lessons && m.lessons.length > 0) {
-          hasLesson = true;
-          if (m.lessons.some((l) => l.type === 'QUIZ')) {
-            hasExercise = true;
-          }
-        }
-      }
+    if (Object.keys(data).length === 0)
+      throw new BadRequestException('Nothing to update');
+    try {
+      const w = await this.prisma.workspace.update({
+        where: { id: user.workspaceId },
+        data,
+      });
+      return this.shape(w, user.role);
+    } catch (e) {
+      if (isUniqueViolation(e))
+        throw new ConflictException(
+          'That slug or custom domain is already in use',
+        );
+      throw e;
     }
+  }
 
+  async removeCurrent(user: AuthUser, confirmSlug: string) {
+    const w = await this.prisma.workspace.findUnique({
+      where: { id: user.workspaceId },
+    });
+    if (!w) throw new NotFoundException('Workspace not found');
+    if (w.slug !== confirmSlug)
+      throw new BadRequestException(
+        'confirmSlug does not match the workspace slug',
+      );
+    await this.prisma.workspace.delete({ where: { id: w.id } });
+    return { success: true };
+  }
+
+  /** Setup checklist computed from real data (counts only, no row loading). */
+  async getSetupProgress(user: AuthUser) {
+    const workspaceId = user.workspaceId;
+    const courseScope = { module: { course: { workspaceId } } };
+    const [
+      workspace,
+      profile,
+      courseCount,
+      lessonCount,
+      quizCount,
+      publishedCount,
+      memberCount,
+    ] = await Promise.all([
+      this.prisma.workspace.findUnique({ where: { id: workspaceId } }),
+      this.prisma.user.findUnique({
+        where: { id: user.id },
+        select: { name: true },
+      }),
+      this.prisma.course.count({ where: { workspaceId } }),
+      this.prisma.lesson.count({ where: courseScope }),
+      this.prisma.lesson.count({ where: { ...courseScope, type: 'QUIZ' } }),
+      this.prisma.course.count({ where: { workspaceId, published: true } }),
+      this.prisma.workspaceMember.count({ where: { workspaceId } }),
+    ]);
+    if (!workspace) throw new NotFoundException('Workspace not found');
     const steps = [
-      { id: 'profile', completed: hasProfile },
-      { id: 'org', completed: hasOrg },
-      { id: 'course', completed: hasCourse },
-      { id: 'lesson', completed: hasLesson },
-      { id: 'exercise', completed: hasExercise },
-      { id: 'publish', completed: hasPublished },
+      { id: 'profile', completed: Boolean(profile?.name?.trim()) },
+      {
+        id: 'org',
+        completed: Boolean(workspace.branding || workspace.customDomain),
+      },
+      { id: 'course', completed: courseCount > 0 },
+      { id: 'lesson', completed: lessonCount > 0 },
+      { id: 'exercise', completed: quizCount > 0 },
+      { id: 'publish', completed: publishedCount > 0 },
+      { id: 'audience', completed: memberCount > 1 },
     ];
-
     const completedCount = steps.filter((s) => s.completed).length;
-    const totalCount = steps.length;
-    const percentage = Math.round((completedCount / totalCount) * 100);
-
     return {
       completedCount,
-      totalCount,
-      percentage,
+      totalCount: steps.length,
+      percentage: Math.round((completedCount / steps.length) * 100),
       steps,
       workspace: {
         id: workspace.id,
