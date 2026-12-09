@@ -1,22 +1,27 @@
-import { Controller, Get, Post, Delete, Body, Param, Headers } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import { CurrentUser, Roles } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
 import { ApiKeysService } from './api-keys.service';
+import { CreateApiKeyDto } from './dto';
 
+/** ADMIN only. API keys are capped to INSTRUCTOR by the auth guard, so a key can never reach these routes. */
 @Controller('api-keys')
+@Roles('ADMIN')
 export class ApiKeysController {
-  constructor(private readonly apiKeysService: ApiKeysService) {}
+  constructor(private readonly apiKeys: ApiKeysService) {}
 
   @Get()
-  findAll(@Headers('x-workspace-id') workspaceId?: string) {
-    return this.apiKeysService.findAll(workspaceId);
+  findAll(@CurrentUser() user: AuthUser) {
+    return this.apiKeys.findAll(user.workspaceId);
   }
 
   @Post()
-  create(@Body() body: { name: string }, @Headers('x-workspace-id') workspaceId?: string) {
-    return this.apiKeysService.create(workspaceId || 'dev-workspace-123', body.name);
+  create(@CurrentUser() user: AuthUser, @Body() dto: CreateApiKeyDto) {
+    return this.apiKeys.create(user, dto);
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string, @Headers('x-workspace-id') workspaceId?: string) {
-    return this.apiKeysService.remove(id, workspaceId);
+  remove(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.apiKeys.revoke(id, user);
   }
 }
