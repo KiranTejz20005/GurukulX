@@ -1,86 +1,383 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+  UnsupportedMediaTypeException,
+} from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { StorageService } from '../storage/storage.service';
+import {
+  ALLOWED_MIME_TYPES,
+  maxPresignedBytes,
+  maxUploadBytes,
+  PENDING_TTL_MS,
+  workspaceLimitBytes,
+} from './media.constants';
+
+const DOWNLOAD_TTL = 300;
+const UPLOAD_TTL = 900;
+
+type MediaRow = {
+  id: string;
+  workspaceId: string;
+  url: string | null;
+  storageKey: string | null;
+  filename: string;
+  mimeType: string;
+  size: number;
+  status: string;
+  uploadedById: string | null;
+  createdAt: Date;
+};
+
+export function sanitizeFilename(name: string): string {
+  const base = (name ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  const cleaned = base
+    .normalize('NFKD')
+    .replace(/[^\w.\- ]+/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[.-]+/, '');
+  const out = cleaned.slice(-100);
+  return out || 'file';
+}
+
+export function typeBucket(
+  mime: string,
+): 'image' | 'video' | 'document' | 'other' {
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('application/') || mime.startsWith('text/'))
+    return 'document';
+  return 'other';
+}
 
 @Injectable()
 export class MediaService {
-  constructor(private prisma: PrismaService) {}
+  private readonly logger = new Logger(MediaService.name);
 
-  async findAll(workspaceId: string, type?: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    const where: any = { workspaceId: wsId };
-    if (type && type !== 'all') {
-      where.mimeType = { startsWith: type };
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
+
+  private requireStorage() {
+    if (!this.storage.isConfigured()) {
+      throw new ServiceUnavailableException('Object storage is not configured');
     }
+  }
 
-    return this.prisma.media.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
+  private assertMime(mime: string) {
+    if (!ALLOWED_MIME_TYPES.has((mime ?? '').toLowerCase())) {
+      throw new UnsupportedMediaTypeException(
+        `File type "${mime}" is not allowed`,
+      );
+    }
+  }
+
+  private buildKey(workspaceId: string, filename: string) {
+    return `workspaces/${workspaceId}/${new Date().getUTCFullYear()}/${randomUUID()}-${sanitizeFilename(filename)}`;
+  }
+
+  private present(m: MediaRow) {
+    return {
+      id: m.id,
+      filename: m.filename,
+      mimeType: m.mimeType,
+      size: m.size,
+      status: m.status,
+      url: m.url,
+      uploadedById: m.uploadedById,
+      createdAt: m.createdAt,
+    };
+  }
+
+  private async usedBytes(workspaceId: string): Promise<number> {
+    const agg = await this.prisma.media.aggregate({
+      where: { workspaceId, status: { in: ['READY', 'PENDING'] } },
+      _sum: { size: true },
     });
+    return Number(agg._sum.size ?? 0);
+  }
+
+  private async assertQuota(workspaceId: string, incoming: number) {
+    const used = await this.usedBytes(workspaceId);
+    if (used + incoming > workspaceLimitBytes()) {
+      throw new PayloadTooLargeException('Workspace storage quota exceeded');
+    }
+  }
+
+  /** Lazily drops PENDING/FAILED rows older than 1h (and their objects) for this workspace. */
+  private async cleanupStale(workspaceId: string) {
+    if (!this.storage.isConfigured()) return;
+    const stale = await this.prisma.media.findMany({
+      where: {
+        workspaceId,
+        status: { in: ['PENDING', 'FAILED'] },
+        createdAt: { lt: new Date(Date.now() - PENDING_TTL_MS) },
+      },
+      select: { id: true, storageKey: true },
+      take: 50,
+    });
+    for (const s of stale) {
+      try {
+        if (s.storageKey) await this.storage.delete(s.storageKey);
+        await this.prisma.media.deleteMany({
+          where: { id: s.id, workspaceId },
+        });
+      } catch (e) {
+        this.logger.warn(
+          `Stale media cleanup failed for ${s.id}: ${(e as Error).message}`,
+        );
+      }
+    }
+  }
+
+  async upload(
+    workspaceId: string,
+    userId: string,
+    file: Express.Multer.File | undefined,
+  ) {
+    if (!file)
+      throw new BadRequestException('Multipart field "file" is required');
+    this.requireStorage();
+    this.assertMime(file.mimetype);
+    if (file.size > maxUploadBytes())
+      throw new PayloadTooLargeException('File too large');
+    await this.assertQuota(workspaceId, file.size);
+
+    const key = this.buildKey(workspaceId, file.originalname);
+    try {
+      await this.storage.put(key, file.buffer, file.mimetype);
+    } catch (e) {
+      this.logger.error(`Upload to storage failed: ${(e as Error).message}`);
+      throw new BadGatewayException('Failed to store file');
+    }
+    try {
+      const row = await this.prisma.media.create({
+        data: {
+          workspaceId,
+          storageKey: key,
+          filename: sanitizeFilename(file.originalname),
+          mimeType: file.mimetype,
+          size: file.size,
+          status: 'READY',
+          uploadedById: userId,
+        },
+      });
+      return this.present(row);
+    } catch (e) {
+      await this.storage.delete(key).catch(() => undefined);
+      throw e;
+    }
+  }
+
+  async createUploadUrl(
+    workspaceId: string,
+    userId: string,
+    dto: { filename: string; mimeType: string; size: number },
+  ) {
+    this.requireStorage();
+    this.assertMime(dto.mimeType);
+    if (dto.size > maxPresignedBytes())
+      throw new PayloadTooLargeException('File too large');
+    await this.cleanupStale(workspaceId);
+    await this.assertQuota(workspaceId, dto.size);
+
+    const key = this.buildKey(workspaceId, dto.filename);
+    const row = await this.prisma.media.create({
+      data: {
+        workspaceId,
+        storageKey: key,
+        filename: sanitizeFilename(dto.filename),
+        mimeType: dto.mimeType.toLowerCase(),
+        size: dto.size,
+        status: 'PENDING',
+        uploadedById: userId,
+      },
+    });
+    const uploadUrl = await this.storage.getSignedUploadUrl(
+      key,
+      row.mimeType,
+      UPLOAD_TTL,
+    );
+    return {
+      media: this.present(row),
+      uploadUrl,
+      method: 'PUT',
+      headers: { 'Content-Type': row.mimeType },
+      expiresIn: UPLOAD_TTL,
+    };
+  }
+
+  async complete(id: string, workspaceId: string) {
+    this.requireStorage();
+    const row = await this.prisma.media.findFirst({
+      where: { id, workspaceId },
+    });
+    if (!row || !row.storageKey)
+      throw new NotFoundException('Media item not found');
+    if (row.status === 'READY') return this.present(row);
+    if (row.status !== 'PENDING')
+      throw new BadRequestException(
+        `Upload is ${row.status}; start a new upload`,
+      );
+
+    let head;
+    try {
+      head = await this.storage.head(row.storageKey);
+    } catch {
+      throw new BadGatewayException('Could not verify uploaded object');
+    }
+    if (!head)
+      throw new BadRequestException('Object has not been uploaded yet');
+    if (head.size !== row.size) {
+      await this.storage.delete(row.storageKey).catch(() => undefined);
+      await this.prisma.media.updateMany({
+        where: { id, workspaceId },
+        data: { status: 'FAILED' },
+      });
+      throw new BadRequestException(
+        `Uploaded size (${head.size}) does not match declared size (${row.size})`,
+      );
+    }
+    await this.prisma.media.updateMany({
+      where: { id, workspaceId },
+      data: { status: 'READY' },
+    });
+    return this.present({ ...row, status: 'READY' });
+  }
+
+  async findAll(
+    workspaceId: string,
+    q: { page?: number; pageSize?: number; type?: string },
+  ) {
+    const page = q.page ?? 1;
+    const pageSize = q.pageSize ?? 20;
+    await this.cleanupStale(workspaceId);
+    const where: any = { workspaceId, status: 'READY' };
+    switch (q.type) {
+      case 'image':
+        where.mimeType = { startsWith: 'image/' };
+        break;
+      case 'video':
+        where.mimeType = { startsWith: 'video/' };
+        break;
+      case 'document':
+        where.OR = [
+          { mimeType: { startsWith: 'application/' } },
+          { mimeType: { startsWith: 'text/' } },
+        ];
+        break;
+      case 'other':
+        where.NOT = [
+          { mimeType: { startsWith: 'image/' } },
+          { mimeType: { startsWith: 'video/' } },
+          { mimeType: { startsWith: 'application/' } },
+          { mimeType: { startsWith: 'text/' } },
+        ];
+        break;
+    }
+    const [rows, total] = await Promise.all([
+      this.prisma.media.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      this.prisma.media.count({ where }),
+    ]);
+    const items = await Promise.all(
+      rows.map(async (r) => ({
+        ...this.present(r),
+        downloadUrl: await this.signed(r),
+      })),
+    );
+    return { items, total, page, pageSize };
+  }
+
+  private async signed(r: MediaRow): Promise<string | null> {
+    if (!r.storageKey || !this.storage.isConfigured()) return r.url;
+    return this.storage.getSignedDownloadUrl(
+      r.storageKey,
+      DOWNLOAD_TTL,
+      r.filename,
+    );
   }
 
   async getStorageStats(workspaceId: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    const items = await this.prisma.media.findMany({
-      where: { workspaceId: wsId },
-      select: { size: true, mimeType: true },
+    const groups = await this.prisma.media.groupBy({
+      by: ['mimeType'],
+      where: { workspaceId, status: { in: ['READY', 'PENDING'] } },
+      _sum: { size: true },
+      _count: { _all: true },
     });
-
-    const totalBytes = items.reduce((acc, curr) => acc + (curr.size || 0), 0);
-    const count = items.length;
-
-    const breakdown = {
-      image: 0,
-      video: 0,
-      document: 0,
-      other: 0,
-    };
-
-    items.forEach((item) => {
-      const mime = item.mimeType || '';
-      if (mime.startsWith('image/')) breakdown.image += item.size || 0;
-      else if (mime.startsWith('video/')) breakdown.video += item.size || 0;
-      else if (mime.includes('pdf') || mime.includes('document') || mime.includes('text')) breakdown.document += item.size || 0;
-      else breakdown.other += item.size || 0;
-    });
-
+    const breakdown = { image: 0, video: 0, document: 0, other: 0 };
+    let totalBytes = 0;
+    let count = 0;
+    for (const g of groups) {
+      const bytes = Number(g._sum.size ?? 0);
+      breakdown[typeBucket(g.mimeType)] += bytes;
+      totalBytes += bytes;
+      count += g._count._all;
+    }
+    const limitBytes = workspaceLimitBytes();
     return {
       totalBytes,
       count,
       breakdown,
-      limitBytes: 5 * 1024 * 1024 * 1024, // 5 GB default workspace limit
+      limitBytes,
+      remainingBytes: Math.max(0, limitBytes - totalBytes),
     };
   }
 
-  async create(workspaceId: string, data: { filename: string; url: string; mimeType: string; size: number }) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    return this.prisma.media.create({
-      data: {
-        workspaceId: wsId,
-        filename: data.filename,
-        url: data.url,
-        mimeType: data.mimeType,
-        size: data.size,
-      },
-    });
-  }
-
   async findOne(id: string, workspaceId: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    let item = await this.prisma.media.findFirst({
-      where: { id, workspaceId: wsId },
+    const row = await this.prisma.media.findFirst({
+      where: { id, workspaceId },
     });
-    if (!item) {
-      item = await this.prisma.media.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Media item not found');
+    let downloadUrl: string | null = row.url;
+    if (row.storageKey && row.status === 'READY') {
+      this.requireStorage();
+      downloadUrl = await this.storage.getSignedDownloadUrl(
+        row.storageKey,
+        DOWNLOAD_TTL,
+        row.filename,
+      );
     }
-    if (!item) throw new NotFoundException('Media item not found');
-    return item;
+    return {
+      ...this.present(row),
+      downloadUrl,
+      downloadUrlExpiresIn: row.storageKey ? DOWNLOAD_TTL : null,
+    };
   }
 
   async remove(id: string, workspaceId: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    await this.findOne(id, wsId);
-    return this.prisma.media.delete({
-      where: { id },
+    const row = await this.prisma.media.findFirst({
+      where: { id, workspaceId },
     });
+    if (!row) throw new NotFoundException('Media item not found');
+    if (row.storageKey) {
+      try {
+        this.requireStorage();
+        await this.storage.delete(row.storageKey);
+      } catch (e) {
+        if (e instanceof ServiceUnavailableException) throw e;
+        this.logger.error(
+          `Object delete failed for ${id}: ${(e as Error).message}`,
+        );
+        throw new BadGatewayException(
+          'Failed to delete the stored object; the media item was kept',
+        );
+      }
+    }
+    await this.prisma.media.deleteMany({ where: { id, workspaceId } });
+    return { deleted: true, id };
   }
 }
