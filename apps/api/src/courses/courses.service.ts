@@ -1,8 +1,25 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { CreateCourseDto } from './dto/create-course.dto';
-import { UpdateCourseDto } from './dto/update-course.dto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import type { AuthUser } from '../auth/auth.types';
+import { CreateCourseDto } from './dto/create-course.dto';
+import { UpdateCourseDto } from './dto/update-course.dto';
+import { ListCoursesQueryDto } from './dto/list-courses.dto';
+import { isStaff } from '../common/lms/roles';
+import { pageArgs } from '../common/lms/page';
+import { slugMap } from '../common/lms/slug';
+import { notifySafe } from '../common/lms/notify';
+
+/** Lesson fields safe to show in outlines (no body, no video, no quiz). */
+const outlineLesson = {
+  id: true,
+  moduleId: true,
+  title: true,
+  type: true,
+  order: true,
+  isPublished: true,
+} as const;
 
 @Injectable()
 export class CoursesService {
@@ -11,175 +28,197 @@ export class CoursesService {
     private notifications: NotificationsService,
   ) {}
 
-  private async ensureWorkspaceAndUser(workspaceId?: string, instructorId?: string) {
-    let resolvedWorkspaceId = workspaceId;
-    let resolvedInstructorId = instructorId;
-
-    if (resolvedWorkspaceId) {
-      const existingWs = await this.prisma.workspace.findUnique({ where: { id: resolvedWorkspaceId } });
-      if (!existingWs) {
-        const firstWs = await this.prisma.workspace.findFirst();
-        if (firstWs) { resolvedWorkspaceId = firstWs.id; }
-        else {
-          const newWs = await this.prisma.workspace.create({ data: { name: 'GurukulX Academy', slug: 'gurukulx-default' } });
-          resolvedWorkspaceId = newWs.id;
-        }
-      }
-    } else {
-      const firstWs = await this.prisma.workspace.findFirst();
-      if (firstWs) { resolvedWorkspaceId = firstWs.id; }
-      else {
-        const newWs = await this.prisma.workspace.create({ data: { name: 'GurukulX Academy', slug: 'gurukulx-default' } });
-        resolvedWorkspaceId = newWs.id;
-      }
-    }
-
-    if (resolvedInstructorId) {
-      const existingUser = await this.prisma.user.findUnique({ where: { id: resolvedInstructorId } });
-      if (!existingUser) {
-        const firstUser = await this.prisma.user.findFirst();
-        if (firstUser) { resolvedInstructorId = firstUser.id; }
-        else {
-          const newUser = await this.prisma.user.create({ data: { email: 'instructor@gurukulx.dev', name: 'GurukulX Instructor' } });
-          resolvedInstructorId = newUser.id;
-        }
-      }
-    } else {
-      const firstUser = await this.prisma.user.findFirst();
-      if (firstUser) { resolvedInstructorId = firstUser.id; }
-      else {
-        const newUser = await this.prisma.user.create({ data: { email: 'instructor@gurukulx.dev', name: 'GurukulX Instructor' } });
-        resolvedInstructorId = newUser.id;
-      }
-    }
-
-    return { workspaceId: resolvedWorkspaceId, instructorId: resolvedInstructorId };
-  }
-
-  async create(createCourseDto: CreateCourseDto & { workspaceId?: string, instructorId?: string }) {
-    const { workspaceId, instructorId } = await this.ensureWorkspaceAndUser(
-      createCourseDto.workspaceId,
-      createCourseDto.instructorId,
-    );
-
+  async create(user: AuthUser, dto: CreateCourseDto) {
     const course = await this.prisma.course.create({
       data: {
-        title: createCourseDto.title || 'Untitled Course',
-        description: createCourseDto.description || '',
-        workspaceId,
-        instructorId,
+        workspaceId: user.workspaceId,
+        instructorId: user.id,
+        title: dto.title.trim(),
+        description: dto.description ?? '',
+        type: dto.type,
+        thumbnail: dto.thumbnail,
+        validityMonths: dto.validityMonths,
+        gracePeriodDays: dto.gracePeriodDays,
+        published: dto.published ?? false,
       },
-      include: { instructor: true },
+      include: {
+        instructor: { select: { id: true, name: true, email: true } },
+      },
     });
-
-    // Fire notification
-    await this.notifications.create({
-      workspaceId,
+    await notifySafe(this.notifications, {
+      workspaceId: user.workspaceId,
       type: 'COURSE_CREATED',
       title: 'New Course Created',
       message: `Course "${course.title}" was created and is ready for editing.`,
       link: `/courses/${course.id}`,
-      actorName: course.instructor?.name || 'Instructor',
-      actorEmail: course.instructor?.email,
+      actorName: course.instructor.name ?? undefined,
+      actorEmail: course.instructor.email,
     });
-
-    return course;
+    return { ...course, slug: await this.slugFor(user.workspaceId, course.id) };
   }
 
-  private slugify(text: string): string {
-    return (text || '')
-      .toLowerCase()
-      .trim()
-      .replace(/[^\w\s-]/g, '')
-      .replace(/[\s_-]+/g, '-')
-      .replace(/^-+|-+$/g, '');
+  private async slugFor(workspaceId: string, courseId: string) {
+    const all = await this.prisma.course.findMany({
+      where: { workspaceId },
+      select: { id: true, title: true, createdAt: true },
+    });
+    return slugMap(all).get(courseId) ?? courseId;
   }
 
-  async findAll(workspaceId?: string) {
-    const { workspaceId: resolvedWorkspaceId } = await this.ensureWorkspaceAndUser(workspaceId);
+  async findAll(user: AuthUser, q: ListCoursesQueryDto) {
+    const staff = isStaff(user);
+    const where: Prisma.CourseWhereInput = { workspaceId: user.workspaceId };
+    if (!staff) where.published = true;
+    else if (q.published) where.published = q.published === 'true';
+    if (q.q) where.title = { contains: q.q, mode: 'insensitive' };
+    if (q.tagId) where.tags = { some: { tagId: q.tagId } };
 
-    const courses = await this.prisma.course.findMany({
-      where: { workspaceId: resolvedWorkspaceId },
-      include: {
-        modules: {
-          include: { lessons: true },
-          orderBy: { order: 'asc' },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    return courses.map((course) => ({
-      ...course,
-      slug: this.slugify(course.title) || course.id,
-    }));
-  }
-
-  async findOne(idOrSlug: string, workspaceId?: string) {
-    let course = await this.prisma.course.findFirst({
-      where: { id: idOrSlug },
-      include: {
-        modules: {
-          include: { lessons: true },
-          orderBy: { order: 'asc' },
-        },
-      },
-    });
-
-    if (!course) {
-      const allCourses = await this.prisma.course.findMany({
+    const { skip, take } = pageArgs(q, 100);
+    const [rows, total, slugSource] = await Promise.all([
+      this.prisma.course.findMany({
+        where,
+        skip,
+        take,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         include: {
           modules: {
-            include: { lessons: true },
             orderBy: { order: 'asc' },
+            include: {
+              lessons: {
+                where: staff ? {} : { isPublished: true },
+                orderBy: { order: 'asc' },
+                select: outlineLesson,
+              },
+            },
           },
+          tags: {
+            include: { tag: { select: { id: true, name: true, color: true } } },
+          },
+          _count: { select: { enrollments: true } },
         },
-      });
-      course = allCourses.find(
-        (c) => this.slugify(c.title) === idOrSlug.toLowerCase() || c.id === idOrSlug
-      ) || null;
-    }
-
-    if (!course) throw new NotFoundException(`Course "${idOrSlug}" not found`);
-
-    return { ...course, slug: this.slugify(course.title) || course.id };
+      }),
+      this.prisma.course.count({ where }),
+      this.prisma.course.findMany({
+        where: { workspaceId: user.workspaceId },
+        select: { id: true, title: true, createdAt: true },
+      }),
+    ]);
+    const slugs = slugMap(slugSource);
+    return {
+      total,
+      items: rows.map((c) => ({ ...c, slug: slugs.get(c.id) ?? c.id })),
+    };
   }
 
-  async update(id: string, workspaceId: string, updateCourseDto: UpdateCourseDto) {
-    const before = await this.prisma.course.findUnique({ where: { id }, include: { instructor: true } });
-
-    const updated = await this.prisma.course.update({
-      where: { id },
-      data: updateCourseDto,
-      include: { instructor: true },
+  /** Loads by id or slug inside the caller's workspace. Students only ever see published courses. */
+  private async resolve(user: AuthUser, idOrSlug: string) {
+    const staff = isStaff(user);
+    const base: Prisma.CourseWhereInput = {
+      workspaceId: user.workspaceId,
+      ...(staff ? {} : { published: true }),
+    };
+    let course = await this.prisma.course.findFirst({
+      where: { ...base, id: idOrSlug },
+      select: { id: true },
     });
-
-    // Fire notification when a course gets published
-    if (!before?.published && updated.published) {
-      const wsId = await this.getWorkspaceId(workspaceId, updated.workspaceId);
-      await this.notifications.create({
-        workspaceId: wsId,
-        type: 'COURSE_PUBLISHED',
-        title: 'Course Published',
-        message: `"${updated.title}" is now live and visible to enrolled learners.`,
-        link: `/courses/${updated.id}`,
-        actorName: updated.instructor?.name || 'Instructor',
-        actorEmail: updated.instructor?.email,
+    if (!course) {
+      const all = await this.prisma.course.findMany({
+        where: base,
+        select: { id: true, title: true, createdAt: true },
       });
+      // slugs are computed over ALL workspace courses so they never shift when visibility differs
+      const full = staff
+        ? all
+        : await this.prisma.course.findMany({
+            where: { workspaceId: user.workspaceId },
+            select: { id: true, title: true, createdAt: true },
+          });
+      const slugs = slugMap(full);
+      const hit = all.find((c) => slugs.get(c.id) === idOrSlug.toLowerCase());
+      course = hit ? { id: hit.id } : null;
     }
+    if (!course) throw new NotFoundException('Course not found');
+    return course.id;
+  }
 
+  async findOne(user: AuthUser, idOrSlug: string) {
+    const id = await this.resolve(user, idOrSlug);
+    const staff = isStaff(user);
+    const course = await this.prisma.course.findFirstOrThrow({
+      where: { id, workspaceId: user.workspaceId },
+      include: {
+        instructor: { select: { id: true, name: true, image: true } },
+        tags: {
+          include: { tag: { select: { id: true, name: true, color: true } } },
+        },
+        modules: {
+          orderBy: { order: 'asc' },
+          include: {
+            lessons: staff
+              ? {
+                  orderBy: { order: 'asc' },
+                  include: { quiz: true, assignment: true },
+                }
+              : {
+                  where: { isPublished: true },
+                  orderBy: { order: 'asc' },
+                  select: outlineLesson,
+                },
+          },
+        },
+        _count: { select: { enrollments: true } },
+      },
+    });
+    return { ...course, slug: await this.slugFor(user.workspaceId, course.id) };
+  }
+
+  private async ownedOrThrow(user: AuthUser, id: string) {
+    const c = await this.prisma.course.findFirst({
+      where: { id, workspaceId: user.workspaceId },
+    });
+    if (!c) throw new NotFoundException('Course not found');
+    return c;
+  }
+
+  async update(user: AuthUser, id: string, dto: UpdateCourseDto) {
+    const before = await this.ownedOrThrow(user, id);
+    const { count } = await this.prisma.course.updateMany({
+      where: { id, workspaceId: user.workspaceId },
+      data: { ...dto, ...(dto.title ? { title: dto.title.trim() } : {}) },
+    });
+    if (!count) throw new NotFoundException('Course not found');
+    const updated = await this.findOne(user, id);
+    if (!before.published && updated.published)
+      await this.announcePublished(user, updated.id, updated.title);
     return updated;
   }
 
-  async remove(id: string, workspaceId: string) {
-    return this.prisma.course.delete({ where: { id } });
+  async setPublished(user: AuthUser, id: string, published: boolean) {
+    const before = await this.ownedOrThrow(user, id);
+    await this.prisma.course.updateMany({
+      where: { id, workspaceId: user.workspaceId },
+      data: { published },
+    });
+    if (published && !before.published)
+      await this.announcePublished(user, id, before.title);
+    return this.findOne(user, id);
   }
 
-  private async getWorkspaceId(provided: string, fallback: string): Promise<string> {
-    if (provided) {
-      const ws = await this.prisma.workspace.findUnique({ where: { id: provided } });
-      if (ws) return ws.id;
-    }
-    return fallback;
+  private announcePublished(user: AuthUser, id: string, title: string) {
+    return notifySafe(this.notifications, {
+      workspaceId: user.workspaceId,
+      type: 'COURSE_PUBLISHED',
+      title: 'Course Published',
+      message: `"${title}" is now live and visible to learners.`,
+      link: `/courses/${id}`,
+    });
+  }
+
+  async remove(user: AuthUser, id: string) {
+    await this.ownedOrThrow(user, id);
+    await this.prisma.course.deleteMany({
+      where: { id, workspaceId: user.workspaceId },
+    });
+    return { id, deleted: true };
   }
 }

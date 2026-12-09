@@ -1,30 +1,29 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { Search, ExternalLink } from "lucide-react"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { CommandPalette } from "@/components/layout/CommandPalette"
+import { useQuery } from "@tanstack/react-query"
+import { api } from "@/lib/api"
+import { useAuth } from "@/providers/AuthProvider"
 import { NotificationsPopover } from "@/components/layout/NotificationsPopover"
 
 export function Topbar() {
   const [commandOpen, setCommandOpen] = React.useState(false)
   const [isMac, setIsMac] = React.useState(false)
-  const [workspace, setWorkspace] = React.useState<{ name: string; slug: string } | null>(null)
-  const [setupPercentage, setSetupPercentage] = React.useState<number>(17)
+  const { workspaces, workspaceId, isStaff, status } = useAuth()
+  const workspace = workspaces.find((w) => w.workspaceId === workspaceId) ?? null
 
-  // Fetch current workspace and onboarding percentage
-  React.useEffect(() => {
-    import("@/lib/api").then(({ api }) => {
-      api.workspaces.getSetupProgress()
-        .then((data) => {
-          if (data?.percentage !== undefined) setSetupPercentage(data.percentage)
-          if (data?.workspace) setWorkspace(data.workspace)
-        })
-        .catch(() => {
-          setWorkspace({ name: "GurukulX Academy", slug: "gurukulx" })
-        })
-    })
-  }, [])
+  // Setup progress is a staff-only widget; students never request it.
+  const progress = useQuery({
+    queryKey: ["setup-progress", workspaceId],
+    queryFn: () => api.workspaces.getSetupProgress(),
+    enabled: status === "authenticated" && isStaff,
+  })
+  const setupPercentage: number | null =
+    typeof progress.data?.percentage === "number" ? progress.data.percentage : null
 
   // Detect OS for shortcut display & set up global keyboard shortcut
   React.useEffect(() => {
@@ -52,10 +51,9 @@ export function Topbar() {
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [])
 
-  const orgName = workspace?.name || "GurukulX Academy"
+  const orgName = workspace?.name || "GurukulX"
   const orgInitials = orgName.split(" ").map(w => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase() || "GX"
-  const orgSlug = workspace?.slug || "gurukulx"
-  const academyUrl = `/${orgSlug}`
+  const academyUrl = workspace ? `/${workspace.slug}` : "/about"
 
   return (
     <>
@@ -77,15 +75,18 @@ export function Topbar() {
         <div className="flex items-center gap-3">
           {/* Progress & Quick Links */}
           <div className="hidden md:flex items-center gap-3 pr-3 border-r border-border">
-            <a
-              href="/setup"
-              title="Click to view setup checklist"
-              className="flex items-center gap-2 group cursor-pointer"
-            >
-              <div className="w-7 h-7 rounded-full border-2 border-primary/30 flex items-center justify-center bg-primary/5 group-hover:border-primary/60 transition-colors">
-                <span className="text-[10px] font-bold text-primary">{setupPercentage}%</span>
-              </div>
-            </a>
+            {isStaff && setupPercentage !== null ? (
+              <Link
+                href="/setup"
+                aria-label={`Setup ${setupPercentage}% complete. View setup checklist`}
+                title="Click to view setup checklist"
+                className="flex items-center gap-2 group cursor-pointer"
+              >
+                <div className="w-7 h-7 rounded-full border-2 border-primary/30 flex items-center justify-center bg-primary/5 group-hover:border-primary/60 transition-colors">
+                  <span className="text-[10px] font-bold text-primary">{setupPercentage}%</span>
+                </div>
+              </Link>
+            ) : null}
             <a
               href={academyUrl}
               target="_blank"
@@ -121,7 +122,7 @@ export function Topbar() {
           </button>
 
           {/* Notifications Dropdown */}
-          <NotificationsPopover />
+          {isStaff ? <NotificationsPopover /> : null}
         </div>
       </header>
 

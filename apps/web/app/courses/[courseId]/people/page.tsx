@@ -1,101 +1,103 @@
 "use client"
 
-import { Search, Mail, Filter, Download, MoreHorizontal } from "lucide-react"
+import * as React from "react"
+import Link from "next/link"
+import { useParams } from "next/navigation"
+import { Download, Mail, Search, Users } from "lucide-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { api, toItems } from "@/lib/api"
+import { ConfirmDialog, EmptyState, PageHeader, QueryState, formatDate } from "@/components/page/kit"
+
+interface Person {
+  id?: string
+  userId?: string
+  progress?: number
+  enrolledAt?: string
+  completedAt?: string | null
+  user?: { id?: string; name?: string | null; email?: string }
+  name?: string | null
+  email?: string
+}
+
+const personId = (p: Person) => p.userId ?? p.user?.id ?? p.id ?? ""
+const personName = (p: Person) => p.user?.name ?? p.name ?? ""
+const personEmail = (p: Person) => p.user?.email ?? p.email ?? ""
+
+function csvOf(rows: Person[]): string {
+  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`
+  const lines = rows.map((p) => [personName(p), personEmail(p), String(p.progress ?? 0), p.enrolledAt ?? "", p.completedAt ? "Completed" : "In progress"].map(esc).join(","))
+  return ["Name,Email,Progress,Enrolled,Status", ...lines].join("\n")
+}
 
 export default function CoursePeoplePage() {
-  const students = [
-    { id: 1, name: "Alice Johnson", email: "alice@example.com", progress: 85, enrolledAt: "2026-05-10", status: "Active" },
-    { id: 2, name: "Bob Smith", email: "bob@example.com", progress: 100, enrolledAt: "2026-04-22", status: "Completed" },
-    { id: 3, name: "Charlie Davis", email: "charlie@example.com", progress: 15, enrolledAt: "2026-06-01", status: "Inactive" },
-  ]
+  const { courseId } = useParams<{ courseId: string }>()
+  const qc = useQueryClient()
+  const [search, setSearch] = React.useState("")
+  const [resetTarget, setResetTarget] = React.useState<Person | null>(null)
+  const query = useQuery({ queryKey: ["course-people", courseId], queryFn: () => api.courses.getPeople(courseId) })
+  const people: Person[] = toItems<Person>(query.data)
+  const filtered = people.filter((p) => `${personName(p)} ${personEmail(p)}`.toLowerCase().includes(search.trim().toLowerCase()))
+
+  const reset = useMutation({
+    mutationFn: (p: Person) => api.audience.resetStudentProgress(courseId, personId(p)),
+    onSuccess: () => { setResetTarget(null); void qc.invalidateQueries({ queryKey: ["course-people", courseId] }) },
+  })
+
+  const exportCsv = () => {
+    const url = URL.createObjectURL(new Blob([csvOf(filtered)], { type: "text/csv" }))
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `course-${courseId}-people.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   return (
-    <div className="flex-1 overflow-y-auto p-8 bg-background">
-      <div className="max-w-6xl mx-auto space-y-8">
-        
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-foreground">People & Marks</h1>
-            <p className="text-sm text-muted-foreground mt-1">Manage enrolled students and view their progress.</p>
-          </div>
-          <div className="flex items-center gap-3">
-            <button className="flex items-center gap-2 px-4 py-2 border border-border bg-background rounded-lg text-sm font-medium hover:bg-muted transition-colors">
-              <Download className="w-4 h-4" />
-              Export CSV
-            </button>
-            <button className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90">
-              <Mail className="w-4 h-4" />
-              Invite Students
-            </button>
-          </div>
+    <div className="flex-1 overflow-y-auto p-8">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <PageHeader
+          title="People and progress"
+          description="Learners enrolled in this course."
+          actions={
+            <>
+              <button type="button" onClick={exportCsv} disabled={filtered.length === 0} className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"><Download className="h-4 w-4" aria-hidden /> Export CSV</button>
+              <Link href="/audience" className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"><Mail className="h-4 w-4" aria-hidden /> Invite people</Link>
+            </>
+          }
+        />
+        <div className="relative max-w-sm">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <label htmlFor="people-search" className="sr-only">Search learners</label>
+          <input id="people-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name or email" className="w-full rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
         </div>
-
-        <div className="bg-card border border-border rounded-xl shadow-sm">
-          <div className="p-4 border-b border-border flex items-center justify-between gap-4 bg-muted/20">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <input 
-                type="text" 
-                placeholder="Search students by name or email..." 
-                className="w-full bg-background border border-border rounded-lg pl-9 pr-4 py-2 text-sm focus:outline-none focus:border-primary"
-              />
-            </div>
-            <button className="flex items-center gap-2 px-3 py-2 border border-border bg-background rounded-lg text-sm font-medium hover:bg-muted transition-colors">
-              <Filter className="w-4 h-4" />
-              Filters
-            </button>
-          </div>
-          
-          <div className="overflow-x-auto">
+        <QueryState query={query} isEmpty={people.length === 0} empty={<EmptyState icon={<Users className="h-8 w-8" />} title="No learners enrolled yet" description="Learners appear here after they enroll from the public course page." />}>
+          <div className="overflow-x-auto rounded-xl border border-border bg-card">
             <table className="w-full text-left text-sm">
-              <thead className="bg-muted/50 border-b border-border text-muted-foreground">
-                <tr>
-                  <th className="px-6 py-3 font-medium">Student Name</th>
-                  <th className="px-6 py-3 font-medium">Email</th>
-                  <th className="px-6 py-3 font-medium">Progress</th>
-                  <th className="px-6 py-3 font-medium">Enrolled Date</th>
-                  <th className="px-6 py-3 font-medium">Status</th>
-                  <th className="px-6 py-3 font-medium text-right">Actions</th>
-                </tr>
+              <caption className="sr-only">Enrolled learners</caption>
+              <thead className="border-b border-border bg-muted/50 text-muted-foreground">
+                <tr><th scope="col" className="px-6 py-3 font-medium">Name</th><th scope="col" className="px-6 py-3 font-medium">Email</th><th scope="col" className="px-6 py-3 font-medium">Progress</th><th scope="col" className="px-6 py-3 font-medium">Enrolled</th><th scope="col" className="px-6 py-3 text-right font-medium">Actions</th></tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {students.map(student => (
-                  <tr key={student.id} className="hover:bg-muted/30 transition-colors">
-                    <td className="px-6 py-4 font-medium text-foreground">{student.name}</td>
-                    <td className="px-6 py-4 text-muted-foreground">{student.email}</td>
+                {filtered.map((p) => (
+                  <tr key={personId(p)}>
+                    <td className="px-6 py-4 font-medium">{personName(p) || "-"}</td>
+                    <td className="px-6 py-4 text-muted-foreground">{personEmail(p)}</td>
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2">
-                        <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
-                          <div 
-                            className={`h-full ${student.progress === 100 ? 'bg-green-500' : 'bg-primary'}`} 
-                            style={{ width: `${student.progress}%` }} 
-                          />
-                        </div>
-                        <span className="text-xs font-medium text-muted-foreground">{student.progress}%</span>
+                        <div className="h-2 w-24 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={p.progress ?? 0} aria-valuemin={0} aria-valuemax={100} aria-label={`Progress for ${personName(p) || personEmail(p)}`}><div className="h-full bg-primary" style={{ width: `${p.progress ?? 0}%` }} /></div>
+                        <span className="text-xs text-muted-foreground">{p.progress ?? 0}%</span>
                       </div>
                     </td>
-                    <td className="px-6 py-4 text-muted-foreground">{student.enrolledAt}</td>
-                    <td className="px-6 py-4">
-                      <span className={`inline-flex px-2 py-1 rounded-md text-xs font-medium border ${
-                        student.status === 'Active' ? 'bg-blue-500/10 text-blue-500 border-blue-500/20' : 
-                        student.status === 'Completed' ? 'bg-green-500/10 text-green-500 border-green-500/20' : 
-                        'bg-gray-500/10 text-gray-500 border-gray-500/20'
-                      }`}>
-                        {student.status}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <button className="p-1 hover:bg-muted rounded text-muted-foreground transition-colors">
-                        <MoreHorizontal className="w-5 h-5" />
-                      </button>
-                    </td>
+                    <td className="px-6 py-4 text-muted-foreground">{formatDate(p.enrolledAt)}</td>
+                    <td className="px-6 py-4 text-right"><button type="button" onClick={() => setResetTarget(p)} className="text-xs font-medium text-destructive hover:underline">Reset progress</button></td>
                   </tr>
                 ))}
+                {filtered.length === 0 ? <tr><td colSpan={5} className="px-6 py-8 text-center text-muted-foreground">No learners match your search.</td></tr> : null}
               </tbody>
             </table>
           </div>
-        </div>
-
+        </QueryState>
+        <ConfirmDialog open={resetTarget !== null} onOpenChange={(o) => !o && setResetTarget(null)} title="Reset progress?" description={`All lesson progress for ${resetTarget ? personName(resetTarget) || personEmail(resetTarget) : ""} in this course will be cleared.`} confirmLabel="Reset progress" pending={reset.isPending} error={reset.error} onConfirm={() => resetTarget && reset.mutate(resetTarget)} />
       </div>
     </div>
   )

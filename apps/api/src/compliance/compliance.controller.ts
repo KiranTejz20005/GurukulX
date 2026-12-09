@@ -1,43 +1,54 @@
-import { Body, Controller, Get, Headers, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
+import { CurrentUser, Roles, WorkspaceId } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
 import { ComplianceService } from './compliance.service';
+import {
+  ComplianceTargetDto,
+  CreateComplianceCourseDto,
+  LearnersQueryDto,
+} from './dto/compliance.dto';
 
 @Controller('compliance')
+@Roles('INSTRUCTOR')
 export class ComplianceController {
-  constructor(private readonly complianceService: ComplianceService) {}
+  constructor(private readonly compliance: ComplianceService) {}
 
-  @Get('overview')
-  async getOverview(@Headers('x-workspace-id') workspaceId?: string) {
-    return this.complianceService.getOverview(workspaceId);
+  @Get('overview') overview(@WorkspaceId() ws: string) {
+    return this.compliance.getOverview(ws);
   }
 
-  @Get('courses')
-  async getCourses(@Headers('x-workspace-id') workspaceId?: string) {
-    return this.complianceService.getCourses(workspaceId);
+  @Get('courses') courses(@WorkspaceId() ws: string) {
+    return this.compliance.getCourses(ws);
   }
 
-  @Get('learners')
-  async getLearners(
-    @Query('courseId') courseId?: string,
-    @Headers('x-workspace-id') workspaceId?: string,
+  @Get('learners') learners(
+    @WorkspaceId() ws: string,
+    @Query() q: LearnersQueryDto,
   ) {
-    return this.complianceService.getLearners(workspaceId, courseId);
+    return this.compliance.getLearners(ws, q);
   }
 
   @Post('create-course')
-  async createCourse(
-    @Body() body: { title: string; description?: string; validityMonths?: number; gracePeriodDays?: number },
-    @Headers('x-workspace-id') workspaceId?: string,
+  createCourse(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CreateComplianceCourseDto,
   ) {
-    return this.complianceService.createComplianceCourse(workspaceId, body);
+    return this.compliance.createComplianceCourse(
+      user.workspaceId,
+      user.id,
+      dto,
+    );
   }
 
   @Post('waive')
-  async waiveCompliance(@Body() body: { courseId: string; userId: string }) {
-    return this.complianceService.waiveCompliance(body.courseId, body.userId);
+  @HttpCode(200)
+  waive(@WorkspaceId() ws: string, @Body() dto: ComplianceTargetDto) {
+    return this.compliance.waiveCompliance(ws, dto.courseId, dto.userId);
   }
 
   @Post('reset')
-  async resetCompliance(@Body() body: { courseId: string; userId: string }) {
-    return this.complianceService.resetCompliance(body.courseId, body.userId);
+  @HttpCode(200)
+  reset(@WorkspaceId() ws: string, @Body() dto: ComplianceTargetDto) {
+    return this.compliance.resetCompliance(ws, dto.courseId, dto.userId);
   }
 }

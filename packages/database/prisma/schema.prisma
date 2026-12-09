@@ -1,16 +1,44 @@
 generator client {
   provider = "prisma-client-js"
-  output   = "../../../node_modules/@prisma/client"
-}
+  }
 
 datasource db {
-  provider = "sqlite"
-  url      = "file:./dev.db"
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+
+enum Role {
+  ADMIN
+  INSTRUCTOR
+  STUDENT
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum CourseType {
+  SELF_PACED
+  LIVE_CLASS
+  COMPLIANCE
+}
+
+enum LessonType {
+  TEXT
+  VIDEO
+  QUIZ
+  ASSIGNMENT
 }
 
 model User {
   id            String    @id @default(cuid())
   email         String    @unique
+  passwordHash  String?
+  emailVerifiedAt DateTime?
   name          String?
   image         String?
   createdAt     DateTime  @default(now())
@@ -24,6 +52,9 @@ model User {
   forumPosts        ForumPost[]
   completionRecords CourseCompletionRecord[]
   certificates      Certificate[]
+  refreshTokens     RefreshToken[]
+  passwordResets    PasswordResetToken[]
+  progress          Progress[]
 }
 
 model Workspace {
@@ -56,13 +87,14 @@ model WorkspaceMember {
   id          String    @id @default(cuid())
   userId      String
   workspaceId String
-  role        String    @default("STUDENT") // Enum string
+  role        Role      @default(STUDENT)
   createdAt   DateTime  @default(now())
   
-  user        User      @relation(fields: [userId], references: [id])
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@unique([userId, workspaceId])
+  @@index([workspaceId, role])
 }
 
 model Course {
@@ -71,7 +103,7 @@ model Course {
   instructorId    String
   title           String
   description     String?
-  type            String    @default("SELF_PACED") // "SELF_PACED", "LIVE_CLASS", "COMPLIANCE"
+  type            CourseType @default(SELF_PACED)
   validityMonths  Int?      @default(12)
   gracePeriodDays Int?      @default(14)
   published       Boolean   @default(false)
@@ -79,7 +111,7 @@ model Course {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  workspace            Workspace                @relation(fields: [workspaceId], references: [id])
+  workspace            Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   instructor           User                     @relation("CourseInstructor", fields: [instructorId], references: [id])
   modules              Module[]
   enrollments          Enrollment[]
@@ -89,6 +121,8 @@ model Course {
   completionRecords    CourseCompletionRecord[]
   certificates         Certificate[]
   widgets              WidgetCourse[]
+
+  @@index([workspaceId, published])
 }
 
 model Enrollment {
@@ -99,10 +133,11 @@ model Enrollment {
   progress    Int       @default(0)
   completedAt DateTime?
 
-  course      Course    @relation(fields: [courseId], references: [id])
-  user        User      @relation(fields: [userId], references: [id])
+  course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, courseId])
+  @@index([courseId])
 }
 
 model Module {
@@ -111,7 +146,7 @@ model Module {
   title       String
   order       Int
   
-  course      Course    @relation(fields: [courseId], references: [id])
+  course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
   lessons     Lesson[]
 }
 
@@ -119,13 +154,14 @@ model Lesson {
   id          String     @id @default(cuid())
   moduleId    String
   title       String
-  type        String     // Enum string
+  type        LessonType
   content     String?    // Rich text or JSON for editor
   videoUrl    String?    // Cloudflare R2 URL
   order       Int
   isPublished Boolean    @default(false)
+  isPreview   Boolean    @default(false) // free preview: body visible on the public course page
 
-  module      Module     @relation(fields: [moduleId], references: [id])
+  module      Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
   progress    Progress[]
   quiz        Quiz?
   assignment  Assignment?
@@ -138,9 +174,11 @@ model Progress {
   completed   Boolean  @default(false)
   completedAt DateTime?
 
-  lesson      Lesson   @relation(fields: [lessonId], references: [id])
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson      Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
 
   @@unique([userId, lessonId])
+  @@index([lessonId])
 }
 
 model Quiz {
@@ -149,7 +187,7 @@ model Quiz {
   questions   String     // Json string
   passingScore Int       @default(70)
 
-  lesson      Lesson     @relation(fields: [lessonId], references: [id])
+  lesson      Lesson     @relation(fields: [lessonId], references: [id], onDelete: Cascade)
   attempts    QuizAttempt[]
 }
 
@@ -159,9 +197,10 @@ model QuizAttempt {
   quizId      String
   score       Int
   passed      Boolean
+  createdAt   DateTime @default(now())
 
-  user        User     @relation(fields: [userId], references: [id])
-  quiz        Quiz     @relation(fields: [quizId], references: [id])
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quiz        Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
 }
 
 model Assignment {
@@ -170,7 +209,7 @@ model Assignment {
   prompt      String
   dueDate     DateTime?
 
-  lesson      Lesson     @relation(fields: [lessonId], references: [id])
+  lesson      Lesson     @relation(fields: [lessonId], references: [id], onDelete: Cascade)
   submissions Submission[]
 }
 
@@ -182,7 +221,7 @@ model Submission {
   grade        Int?
   submittedAt  DateTime   @default(now())
 
-  user         User       @relation(fields: [userId], references: [id])
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   assignment   Assignment @relation(fields: [assignmentId], references: [id])
 }
 
@@ -192,7 +231,7 @@ model Forum {
   title       String
   description String?
 
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   posts       ForumPost[]
 }
 
@@ -200,11 +239,16 @@ model ForumPost {
   id          String   @id @default(cuid())
   forumId     String
   userId      String
+  parentId    String?
   content     String
   createdAt   DateTime @default(now())
 
-  forum       Forum    @relation(fields: [forumId], references: [id])
-  user        User     @relation(fields: [userId], references: [id])
+  forum       Forum    @relation(fields: [forumId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent      ForumPost?  @relation("PostReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     ForumPost[] @relation("PostReplies")
+
+  @@index([forumId, createdAt])
 }
 
 model Program {
@@ -216,7 +260,7 @@ model Program {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   courses     ProgramCourse[]
 }
 
@@ -226,8 +270,8 @@ model ProgramCourse {
   courseId    String
   order       Int
 
-  program     Program  @relation(fields: [programId], references: [id])
-  course      Course   @relation(fields: [courseId], references: [id])
+  program     Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  course      Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
 
   @@unique([programId, courseId])
 }
@@ -253,8 +297,8 @@ model Tag {
   description String?
   createdAt   DateTime  @default(now())
 
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
-  group       TagGroup? @relation(fields: [groupId], references: [id])
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  group       TagGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
   courses     CourseTag[]
 }
 
@@ -262,8 +306,8 @@ model CourseTag {
   courseId    String
   tagId       String
 
-  course      Course   @relation(fields: [courseId], references: [id])
-  tag         Tag      @relation(fields: [tagId], references: [id])
+  course      Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  tag         Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
   @@id([courseId, tagId])
 }
@@ -271,24 +315,36 @@ model CourseTag {
 model Media {
   id          String   @id @default(cuid())
   workspaceId String
-  url         String
+  url         String?
+  storageKey  String?  @unique // object key in S3/R2 bucket
   filename    String
   mimeType    String
   size        Int
+  status      String   @default("READY") // PENDING | READY | FAILED
+  uploadedById String?
   createdAt   DateTime @default(now())
 
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
 }
 
 model ApiKey {
   id          String   @id @default(cuid())
   workspaceId String
   name        String
-  key         String   @unique
+  keyPrefix   String   @unique   // non-secret identifier, e.g. gk_live_ab12cd34
+  keyHash     String   @unique   // sha256 of the full key; full key shown once
+  scopes      String[] @default([])
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  createdById String?
   createdAt   DateTime @default(now())
   lastUsedAt  DateTime?
 
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
 }
 
 model AnalyticsPageEvent {
@@ -299,11 +355,13 @@ model AnalyticsPageEvent {
   eventType   String   // "landing_view", "course_page_view", "enrollment_completed", "course_completed"
   country     String?
   userAgent   String?
+  visitorHash String?  // salted daily hash of ip+user-agent; never the raw values
   createdAt   DateTime @default(now())
 
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, eventType, createdAt])
+  @@index([workspaceId, createdAt, visitorHash])
 }
 
 model AnalyticsOrgDaily {
@@ -335,6 +393,7 @@ model AnalyticsCourseDaily {
   course      Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
 
   @@unique([courseId, date])
+  @@index([workspaceId, date])
 }
 
 model AnalyticsCountryDaily {
@@ -378,8 +437,8 @@ model Certificate {
   expiresAt       DateTime?
   status          String   @default("ACTIVE") // ACTIVE, EXPIRED, REVOKED
 
-  user            User      @relation(fields: [userId], references: [id])
-  course          Course    @relation(fields: [courseId], references: [id])
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course          Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
   workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, courseId, userId])
@@ -425,13 +484,15 @@ model WorkspaceInvite {
   id          String   @id @default(cuid())
   workspaceId String
   email       String
-  role        String   @default("STUDENT")
-  token       String   @unique
-  status      String   @default("PENDING") // PENDING, ACCEPTED, REVOKED, EXPIRED
+  role        Role     @default(STUDENT)
+  token       String   @unique // sha256 hash of the emailed token
+  status      InviteStatus @default(PENDING)
   expiresAt   DateTime
   createdAt   DateTime @default(now())
 
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, email])
 }
 
 model Notification {
@@ -447,5 +508,37 @@ model Notification {
   metadata    String?  // JSON string for extra context
   createdAt   DateTime @default(now())
 
-  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, read, createdAt])
+}
+
+model RefreshToken {
+  id          String    @id @default(cuid())
+  userId      String
+  tokenHash   String    @unique // sha256 of opaque refresh token
+  familyId    String    // rotation family; reuse of a revoked token revokes the family
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  replacedById String?
+  userAgent   String?
+  createdAt   DateTime  @default(now())
+
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+model PasswordResetToken {
+  id          String    @id @default(cuid())
+  userId      String
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  usedAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }

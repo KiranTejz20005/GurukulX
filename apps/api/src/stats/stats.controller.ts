@@ -1,17 +1,17 @@
-import { Controller, Get, Headers } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
+import { Roles, WorkspaceId } from '../auth/decorators';
 import { StatsService } from './stats.service';
 
 @Controller('stats')
+@Roles('INSTRUCTOR')
 export class StatsController {
-  constructor(private readonly statsService: StatsService) {}
+  constructor(private readonly stats: StatsService) {}
 
-  @Get('analytics')
-  getAnalytics(@Headers('x-workspace-id') workspaceId?: string) {
-    return this.statsService.getAnalytics(workspaceId);
+  @Get('analytics') analytics(@WorkspaceId() ws: string) {
+    return this.stats.getAnalytics(ws);
   }
 
-  @Get('compliance')
-  getCompliance(@Headers('x-workspace-id') workspaceId?: string) {
-    return this.statsService.getCompliance(workspaceId);
+  @Get('compliance') compliance(@WorkspaceId() ws: string) {
+    return this.stats.getCompliance(ws);
   }
 }

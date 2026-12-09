@@ -19,7 +19,7 @@ export function ReticleDev() {
           signals: [],
           stores: [],
         });
-      } catch (e) {
+      } catch {
         // Silently ignore Reticle connection errors if daemon is offline
       }
     }).catch(() => {});

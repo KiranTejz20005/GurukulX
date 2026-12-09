@@ -1,4 +1,8 @@
-import { PartialType } from '@nestjs/mapped-types';
-import { CreateModuleDto } from './create-module.dto';
+import { IsString, MaxLength, MinLength } from 'class-validator';
 
-export class UpdateModuleDto extends PartialType(CreateModuleDto) {}
+export class UpdateModuleDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  title: string;
+}

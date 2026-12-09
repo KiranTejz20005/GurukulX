@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import {
   Search,
-  Home,
   BookOpen,
   FolderKanban,
   FileVideo,
@@ -24,6 +23,9 @@ import {
   X
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useAuth } from "@/providers/AuthProvider"
+import { hasRole } from "@/lib/nav"
+import type { Role } from "@/lib/auth-types"
 
 interface CommandItem {
   id: string
@@ -34,6 +36,7 @@ interface CommandItem {
   keywords?: string[]
   action: () => void
   badge?: string
+  minRole?: Role
 }
 
 interface CommandPaletteProps {
@@ -43,6 +46,8 @@ interface CommandPaletteProps {
 
 export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
   const router = useRouter()
+  const { role, workspaces, workspaceId } = useAuth()
+  const academySlug = workspaces.find((w) => w.workspaceId === workspaceId)?.slug
   const [query, setQuery] = React.useState("")
   const [selectedIndex, setSelectedIndex] = React.useState(0)
   const [recentSearches, setRecentSearches] = React.useState<string[]>([])
@@ -93,6 +98,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       // Quick Actions
       {
         id: "action-new-course",
+        minRole: "INSTRUCTOR",
         title: "Create New Course",
         description: "Draft a new course with AI assistance or start blank",
         icon: PlusCircle,
@@ -103,6 +109,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
       {
         id: "action-new-program",
+        minRole: "INSTRUCTOR",
         title: "Create Program / Cohort",
         description: "Organize courses into structured learning tracks",
         icon: FolderKanban,
@@ -112,6 +119,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
       {
         id: "action-upload-media",
+        minRole: "INSTRUCTOR",
         title: "Upload Media & Assets",
         description: "Manage videos, images, and course documents",
         icon: FileVideo,
@@ -128,7 +136,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
         keywords: ["preview", "academy", "portal", "student", "view"],
         action: () => {
           onOpenChange(false)
-          window.open("/", "_blank")
+          window.open(academySlug ? `/${academySlug}` : "/", "_blank")
         },
       },
 
@@ -143,6 +151,15 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
         action: () => handleNavigate("/", "Home"),
       },
       {
+        id: "nav-learn",
+        title: "My learning",
+        description: "Your enrolled courses, progress and certificates",
+        icon: BookOpen,
+        category: "Navigation",
+        keywords: ["learn", "learning", "enrolled", "certificates", "progress"],
+        action: () => handleNavigate("/learn", "My learning"),
+      },
+      {
         id: "nav-courses",
         title: "Courses Library",
         description: "View, edit, and manage all your courses",
@@ -153,6 +170,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
       {
         id: "nav-programs",
+        minRole: "INSTRUCTOR",
         title: "Programs",
         description: "Structured learning paths and certificate tracks",
         icon: FolderKanban,
@@ -162,6 +180,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
       {
         id: "nav-media",
+        minRole: "INSTRUCTOR",
         title: "Media Library",
         description: "Video hosting, documents, and media management",
         icon: FileVideo,
@@ -180,6 +199,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
       {
         id: "nav-audience",
+        minRole: "INSTRUCTOR",
         title: "Audience & Learners",
         description: "Student rosters, progress tracking, and enrollments",
         icon: Users,
@@ -191,6 +211,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       // Tools & Integrations
       {
         id: "tool-mcp",
+        minRole: "ADMIN",
         title: "MCP Server Integration",
         description: "Connect Model Context Protocol tools & agents",
         icon: Bot,
@@ -201,15 +222,17 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
       {
         id: "tool-api",
+        minRole: "ADMIN",
         title: "API Keys & Developer Webhooks",
         description: "Manage REST endpoints and developer credentials",
         icon: Code2,
         category: "Tools",
         keywords: ["api", "keys", "webhook", "endpoints", "dev"],
-        action: () => handleNavigate("/api", "API Keys"),
+        action: () => handleNavigate("/api-settings", "API Keys"),
       },
       {
         id: "tool-zapier",
+        minRole: "ADMIN",
         title: "Zapier & Webhooks Automation",
         description: "Connect 5000+ apps with event triggers",
         icon: Zap,
@@ -219,6 +242,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
       {
         id: "tool-settings",
+        minRole: "ADMIN",
         title: "Workspace & Organization Settings",
         description: "Custom domain, branding, billing, and team roles",
         icon: Settings,
@@ -228,15 +252,20 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
+    [academySlug]
+  )
+
+  const visibleItems = React.useMemo(
+    () => commandItems.filter((i) => hasRole(role, i.minRole ?? "STUDENT")),
+    [commandItems, role]
   )
 
   // Filter items based on query
   const filteredItems = React.useMemo(() => {
-    if (!query.trim()) return commandItems
+    if (!query.trim()) return visibleItems
 
     const terms = query.toLowerCase().split(" ").filter(Boolean)
-    return commandItems.filter((item) => {
+    return visibleItems.filter((item) => {
       const matchText = [
         item.title,
         item.description || "",
@@ -248,7 +277,7 @@ export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
 
       return terms.every((term) => matchText.includes(term))
     })
-  }, [commandItems, query])
+  }, [visibleItems, query])
 
   // Reset selection index on search change
   React.useEffect(() => {

@@ -1,249 +1,110 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { Key, Copy, Plus, Trash2, Eye, EyeOff, Check, Loader2, X, ShieldAlert } from "lucide-react"
-import { api } from "@/lib/api"
-
-interface ApiKeyItem {
-  id: string
-  name: string
-  key: string
-  lastUsedAt?: string | null
-  createdAt: string
-}
+import * as React from "react"
+import { Key, Plus, ShieldAlert } from "lucide-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { api, toItems, type ApiKeyCreated, type ApiKeyRecord } from "@/lib/api"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { ConfirmDialog, CopyButton, EmptyState, Field, FormError, PageHeader, QueryState, RoleGate, SubmitButton, formatDate, inputClass } from "@/components/page/kit"
 
 export default function ApiSettingsPage() {
-  const [keys, setKeys] = useState<ApiKeyItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [showKeyId, setShowKeyId] = useState<string | null>(null)
-  const [copiedId, setCopiedId] = useState<string | null>(null)
-  const [isModalOpen, setIsModalOpen] = useState(false)
-  const [newKeyName, setNewKeyName] = useState("")
-  const [isCreating, setIsCreating] = useState(false)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
+  return (
+    <RoleGate roles={["ADMIN"]} fallback="notice">
+      <ApiKeys />
+    </RoleGate>
+  )
+}
 
-  const fetchKeys = async () => {
-    try {
-      setLoading(true)
-      const data = await api.apiKeys.getAll()
-      setKeys(Array.isArray(data) ? data : [])
-    } catch (err) {
-      console.error("Failed to load API keys", err)
-    } finally {
-      setLoading(false)
-    }
-  }
+function ApiKeys() {
+  const qc = useQueryClient()
+  const [createOpen, setCreateOpen] = React.useState(false)
+  const [created, setCreated] = React.useState<ApiKeyCreated | null>(null)
+  const [revokeTarget, setRevokeTarget] = React.useState<ApiKeyRecord | null>(null)
 
-  useEffect(() => {
-    fetchKeys()
-  }, [])
-
-  const handleCreateKey = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!newKeyName.trim()) return
-    try {
-      setIsCreating(true)
-      await api.apiKeys.create(newKeyName.trim())
-      setNewKeyName("")
-      setIsModalOpen(false)
-      fetchKeys()
-    } catch (err) {
-      console.error("Failed to create API key", err)
-    } finally {
-      setIsCreating(false)
-    }
-  }
-
-  const handleDeleteKey = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to revoke API Key "${name}"? Applications using it will lose access immediately.`)) return
-    try {
-      setDeletingId(id)
-      await api.apiKeys.delete(id)
-      setKeys((prev) => prev.filter((k) => k.id !== id))
-    } catch (err) {
-      console.error("Failed to delete API key", err)
-    } finally {
-      setDeletingId(null)
-    }
-  }
-
-  const handleCopy = (id: string, value: string) => {
-    navigator.clipboard.writeText(value)
-    setCopiedId(id)
-    setTimeout(() => setCopiedId(null), 2000)
-  }
-
-  const maskKey = (fullKey: string) => {
-    if (!fullKey) return "••••••••••••••••••••••••••••••••"
-    const prefix = fullKey.slice(0, 8)
-    const suffix = fullKey.slice(-4)
-    return `${prefix}••••••••••••${suffix}`
-  }
+  const query = useQuery({ queryKey: ["api-keys"], queryFn: api.apiKeys.getAll })
+  const keys = toItems(query.data)
+  const revoke = useMutation({
+    mutationFn: (k: ApiKeyRecord) => api.apiKeys.delete(k.id),
+    onSuccess: () => { setRevokeTarget(null); void qc.invalidateQueries({ queryKey: ["api-keys"] }) },
+  })
 
   return (
-    <div className="p-8 max-w-[1400px] mx-auto text-foreground">
-      <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-6">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight mb-1">API Settings</h1>
-          <p className="text-xs text-muted-foreground">Manage your secret API keys for programmatic automation, SDKs, and headless access.</p>
-        </div>
-        <button 
-          onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-xl text-xs font-semibold hover:bg-primary/90 transition-all shadow-xs w-fit"
-        >
-          <Plus className="w-4 h-4" />
-          Create new key
-        </button>
+    <div>
+      <PageHeader title="API keys" description="Keys let scripts and integrations call the GurukulX API for this workspace." actions={<Button onClick={() => setCreateOpen(true)}><Plus aria-hidden /> Create key</Button>} />
+      <div className="mb-6 flex gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm">
+        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden />
+        <p>A key is shown in full only once, when you create it. Store it in a secret manager and never put it in client-side code or a public repository. Send it in the <code className="rounded bg-muted px-1">x-api-key</code> header.</p>
       </div>
 
-      <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-xs max-w-5xl">
-        <div className="p-6 border-b border-border bg-card/50">
-          <div className="flex items-center gap-2 mb-1 text-amber-500">
-            <ShieldAlert className="w-4 h-4" />
-            <h2 className="text-sm font-semibold text-foreground">Secret API Keys</h2>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Do not share your API keys in publicly accessible areas such as GitHub or client-side JavaScript. Keys grant full programmatic access to your GurukulX workspace.
-          </p>
-        </div>
-        
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-16 text-muted-foreground gap-3">
-            <Loader2 className="w-8 h-8 animate-spin text-primary" />
-            <p className="text-xs">Loading API keys...</p>
-          </div>
-        ) : keys.length === 0 ? (
-          <div className="p-12 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto border border-primary/20">
-              <Key className="w-6 h-6" />
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold mb-1">No API keys created yet</h3>
-              <p className="text-xs text-muted-foreground max-w-sm mx-auto">Generate a key to connect custom scripts, LMS sync agents, or automated CI pipelines.</p>
-            </div>
-            <button
-              onClick={() => setIsModalOpen(true)}
-              className="px-4 py-2 text-xs font-semibold bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 transition-all shadow-xs"
-            >
-              Generate your first key
-            </button>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-muted/40 border-b border-border text-muted-foreground font-semibold">
-                <tr>
-                  <th className="px-6 py-3.5">Name</th>
-                  <th className="px-6 py-3.5">Secret Key</th>
-                  <th className="px-6 py-3.5">Created</th>
-                  <th className="px-6 py-3.5">Last Used</th>
-                  <th className="px-6 py-3.5 text-right">Actions</th>
+      <QueryState query={query} isEmpty={keys.length === 0} empty={<EmptyState icon={<Key className="h-8 w-8" />} title="No API keys yet" description="Create a key to call the API from scripts or other systems." action={<Button onClick={() => setCreateOpen(true)}>Create key</Button>} />}>
+        <div className="overflow-x-auto rounded-xl border border-border bg-card">
+          <table className="w-full text-left text-sm">
+            <caption className="sr-only">API keys</caption>
+            <thead className="border-b border-border bg-muted/50 text-muted-foreground"><tr><th scope="col" className="px-4 py-3 font-medium">Name</th><th scope="col" className="px-4 py-3 font-medium">Key</th><th scope="col" className="px-4 py-3 font-medium">Created</th><th scope="col" className="px-4 py-3 font-medium">Last used</th><th scope="col" className="px-4 py-3 font-medium">Status</th><th scope="col" className="px-4 py-3 text-right font-medium">Actions</th></tr></thead>
+            <tbody className="divide-y divide-border">
+              {keys.map((k) => (
+                <tr key={k.id}>
+                  <td className="px-4 py-3 font-medium">{k.name}</td>
+                  <td className="px-4 py-3 font-mono text-xs">{k.keyPrefix}&hellip;</td>
+                  <td className="px-4 py-3 text-muted-foreground">{formatDate(k.createdAt)}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{k.lastUsedAt ? formatDate(k.lastUsedAt) : "Never"}</td>
+                  <td className="px-4 py-3">{k.revokedAt ? <span className="text-xs text-destructive">Revoked</span> : k.expiresAt && new Date(k.expiresAt) < new Date() ? <span className="text-xs text-amber-600">Expired</span> : <span className="text-xs text-green-600">Active</span>}</td>
+                  <td className="px-4 py-3 text-right">{k.revokedAt ? null : <button type="button" onClick={() => setRevokeTarget(k)} aria-label={`Revoke key ${k.name}`} className="text-xs font-medium text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Revoke</button>}</td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {keys.map(key => (
-                  <tr key={key.id} className="hover:bg-muted/30 transition-colors">
-                    <td className="px-6 py-4 font-semibold text-foreground">
-                      <div className="flex items-center gap-2">
-                        <Key className="w-4 h-4 text-primary shrink-0" />
-                        <span>{key.name}</span>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 font-mono text-muted-foreground">
-                      <div className="flex items-center gap-2 bg-background border border-border px-3 py-1.5 rounded-lg w-fit">
-                        <span>
-                          {showKeyId === key.id ? key.key : maskKey(key.key)}
-                        </span>
-                        <button 
-                          onClick={() => setShowKeyId(showKeyId === key.id ? null : key.id)}
-                          title={showKeyId === key.id ? "Hide key" : "Reveal key"}
-                          className="p-1 hover:bg-muted rounded text-muted-foreground hover:text-foreground transition-colors"
-                        >
-                          {showKeyId === key.id ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5 text-muted-foreground" />}
-                        </button>
-                        <button 
-                          onClick={() => handleCopy(key.id, key.key)}
-                          title="Copy to clipboard"
-                          className="p-1 hover:bg-muted rounded text-muted-foreground hover:text-foreground transition-colors"
-                        >
-                          {copiedId === key.id ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 text-muted-foreground">
-                      {new Date(key.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
-                    </td>
-                    <td className="px-6 py-4 text-muted-foreground">
-                      {key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "Never"}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <button 
-                        onClick={() => handleDeleteKey(key.id, key.name)}
-                        disabled={deletingId === key.id}
-                        title="Revoke key"
-                        className="p-1.5 hover:bg-red-500/10 text-muted-foreground hover:text-red-500 rounded-lg transition-colors disabled:opacity-50"
-                      >
-                        {deletingId === key.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Create Key Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4 animate-in fade-in duration-150">
-          <div className="bg-card border border-border rounded-2xl w-full max-w-md p-6 shadow-xl space-y-5">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base text-foreground">Create Secret API Key</h3>
-              <button onClick={() => setIsModalOpen(false)} className="p-1 hover:bg-muted rounded-lg text-muted-foreground">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateKey} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-foreground mb-1.5">Key Name *</label>
-                <input 
-                  type="text" 
-                  required
-                  autoFocus
-                  value={newKeyName}
-                  onChange={(e) => setNewKeyName(e.target.value)}
-                  placeholder="e.g. CI/CD Deployment Token / Mobile SDK"
-                  className="w-full h-10 px-3 bg-background border border-border rounded-xl text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 placeholder:text-muted-foreground"
-                />
-              </div>
-
-              <p className="text-[11px] text-muted-foreground leading-relaxed">
-                Keys are automatically provisioned with workspace-level read/write permissions and prefix <code className="bg-muted px-1.5 py-0.5 rounded text-primary font-mono">gk_live_</code>.
-              </p>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground rounded-xl"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isCreating || !newKeyName.trim()}
-                  className="flex items-center gap-2 px-5 py-2 text-xs font-semibold text-primary-foreground bg-primary rounded-xl hover:bg-primary/90 transition-all shadow-xs disabled:opacity-50"
-                >
-                  {isCreating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {isCreating ? "Generating..." : "Generate Key"}
-                </button>
-              </div>
-            </form>
-          </div>
+              ))}
+            </tbody>
+          </table>
         </div>
-      )}
+      </QueryState>
+
+      <CreateKeyDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={(k) => { setCreated(k); void qc.invalidateQueries({ queryKey: ["api-keys"] }) }} />
+      <RevealDialog created={created} onClose={() => setCreated(null)} />
+      <ConfirmDialog open={revokeTarget !== null} onOpenChange={(o) => !o && setRevokeTarget(null)} title={`Revoke "${revokeTarget?.name ?? ""}"?`} description="Anything using this key will immediately get 401 errors. This cannot be undone." confirmLabel="Revoke key" pending={revoke.isPending} error={revoke.error} onConfirm={() => revokeTarget && revoke.mutate(revokeTarget)} />
     </div>
+  )
+}
+
+function CreateKeyDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (k: ApiKeyCreated) => void }) {
+  const [name, setName] = React.useState("")
+  const [expiry, setExpiry] = React.useState("")
+  const create = useMutation({
+    mutationFn: () => api.apiKeys.create({ name: name.trim(), ...(expiry ? { expiresInDays: Number(expiry) } : {}) }),
+    onSuccess: (k) => { setName(""); setExpiry(""); onOpenChange(false); onCreated(k) },
+  })
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Create API key</DialogTitle><DialogDescription>Give the key a name that tells you where it is used.</DialogDescription></DialogHeader>
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (name.trim() && !create.isPending) create.mutate() }}>
+          <Field label="Name" htmlFor="key-name"><input id="key-name" required autoFocus maxLength={100} className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="CI pipeline" /></Field>
+          <Field label="Expires" htmlFor="key-expiry">
+            <select id="key-expiry" className={inputClass} value={expiry} onChange={(e) => setExpiry(e.target.value)}>
+              <option value="">Never</option><option value="30">In 30 days</option><option value="90">In 90 days</option><option value="365">In 1 year</option>
+            </select>
+          </Field>
+          <FormError error={create.error} />
+          <DialogFooter><SubmitButton pending={create.isPending} pendingLabel="Creating...">Create key</SubmitButton></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Shows the full secret once; the user must acknowledge before it disappears for good. */
+function RevealDialog({ created, onClose }: { created: ApiKeyCreated | null; onClose: () => void }) {
+  return (
+    <Dialog open={created !== null} onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Copy your new key</DialogTitle><DialogDescription>This is the only time the full key is shown. After you close this dialog it cannot be retrieved.</DialogDescription></DialogHeader>
+        <div className="flex items-center gap-2">
+          <label htmlFor="new-key" className="sr-only">New API key</label>
+          <input id="new-key" readOnly value={created?.key ?? ""} onFocus={(e) => e.currentTarget.select()} className="flex-1 rounded-lg border border-border bg-muted/30 px-3 py-2 font-mono text-xs" />
+          <CopyButton text={created?.key ?? ""} label="Copy key" />
+        </div>
+        <p role="alert" className="text-xs text-amber-600">Store it somewhere safe now. If you lose it, revoke it and create a new one.</p>
+        <DialogFooter><Button onClick={onClose}>I have copied it</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

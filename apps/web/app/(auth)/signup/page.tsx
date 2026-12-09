@@ -1,24 +1,55 @@
 "use client"
 
-import { useState } from "react"
+import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Loader2 } from "lucide-react"
+import { useAuth } from "@/providers/AuthProvider"
+import { errorMessage } from "@/lib/http"
+import { passwordValid } from "@/lib/password"
+import { Field, FormAlert, PasswordRules, SubmitButton } from "../_components/fields"
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export default function SignupPage() {
   const router = useRouter()
-  const [loading, setLoading] = useState(false)
-  const [name, setName] = useState("")
-  const [email, setEmail] = useState("")
-  const [password, setPassword] = useState("")
+  const { signup } = useAuth()
+  const [name, setName] = React.useState("")
+  const [email, setEmail] = React.useState("")
+  const [workspaceName, setWorkspaceName] = React.useState("")
+  const [password, setPassword] = React.useState("")
+  const [errors, setErrors] = React.useState<{ name?: string; email?: string; password?: string }>({})
+  const [error, setError] = React.useState<string | null>(null)
+  const [loading, setLoading] = React.useState(false)
+  const refs = {
+    name: React.useRef<HTMLInputElement>(null),
+    email: React.useRef<HTMLInputElement>(null),
+    password: React.useRef<HTMLInputElement>(null),
+  }
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const errs: typeof errors = {}
+    if (!name.trim()) errs.name = "Enter your name."
+    if (!EMAIL_RE.test(email.trim())) errs.email = "Enter a valid email address."
+    if (!passwordValid(password)) errs.password = "Password does not meet the requirements below."
+    setErrors(errs)
+    setError(null)
+    const first = (["name", "email", "password"] as const).find((k) => errs[k])
+    if (first) return refs[first].current?.focus()
+
     setLoading(true)
-    // Mock signup logic
-    await new Promise(r => setTimeout(r, 1000))
-    setLoading(false)
-    router.push("/onboarding")
+    try {
+      await signup({
+        name: name.trim(),
+        email: email.trim(),
+        password,
+        ...(workspaceName.trim() ? { workspaceName: workspaceName.trim() } : {}),
+      })
+      router.replace("/onboarding")
+    } catch (err) {
+      setError(errorMessage(err, "Could not create your account."))
+      setLoading(false)
+    }
   }
 
   return (
@@ -28,50 +59,23 @@ export default function SignupPage() {
         <p className="text-sm text-muted-foreground mt-2">Get started with your free learning platform</p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label className="block text-sm font-medium text-foreground mb-1">Full Name</label>
-          <input 
-            type="text" 
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="John Doe"
-            className="w-full bg-background border border-border rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-colors"
-          />
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-foreground mb-1">Email</label>
-          <input 
-            type="email" 
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@domain.com"
-            className="w-full bg-background border border-border rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-colors"
-          />
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-foreground mb-1">Password</label>
-          <input 
-            type="password" 
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
-            className="w-full bg-background border border-border rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-colors"
-          />
-        </div>
-
-        <button 
-          type="submit" 
-          disabled={loading}
-          className="w-full bg-primary text-primary-foreground font-semibold rounded-lg p-2.5 mt-4 hover:bg-primary/90 transition-colors flex justify-center items-center h-10 disabled:opacity-70"
-        >
-          {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Sign up"}
-        </button>
+      <form onSubmit={submit} noValidate className="space-y-4">
+        <FormAlert message={error} />
+        <Field ref={refs.name} label="Full name" autoComplete="name" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Jane Doe" error={errors.name} />
+        <Field ref={refs.email} label="Email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@domain.com" error={errors.email} />
+        <Field label="Academy name (optional)" autoComplete="organization" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="Design Mastery" />
+        <Field
+          ref={refs.password}
+          label="Password"
+          type="password"
+          autoComplete="new-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="••••••••"
+          error={errors.password}
+          hint={<PasswordRules value={password} />}
+        />
+        <SubmitButton loading={loading}>Sign up</SubmitButton>
       </form>
 
       <div className="mt-6 text-center text-sm text-muted-foreground">

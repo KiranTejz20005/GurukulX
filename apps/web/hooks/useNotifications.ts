@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { apiClient } from "@/lib/api"
+import { apiClient } from "@/lib/http"
+import { useAuth } from "@/providers/AuthProvider"
 
 export interface Notification {
   id: string
@@ -43,12 +44,15 @@ export function useNotifications(pollIntervalMs = 15000): UseNotificationsReturn
   const [notifications, setNotifications] = React.useState<Notification[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
-  const abortRef = React.useRef<AbortController | null>(null)
+  const { status, workspaceId, isStaff } = useAuth()
+  const enabled = status === "authenticated" && isStaff
 
   const fetchNotifications = React.useCallback(async () => {
+    if (!enabled) return
     try {
-      const res = await apiClient.get<Notification[]>("/notifications")
-      setNotifications(res.data)
+      // The API returns a page `{ items, total, ... }` (older builds returned a bare array).
+      const res = await apiClient.get<Notification[] | { items: Notification[] }>("/notifications")
+      setNotifications(Array.isArray(res.data) ? res.data : (res.data.items ?? []))
       setError(null)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to load notifications"
@@ -56,19 +60,19 @@ export function useNotifications(pollIntervalMs = 15000): UseNotificationsReturn
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [enabled])
 
   // Initial load + polling
   React.useEffect(() => {
     fetchNotifications()
     const interval = setInterval(fetchNotifications, pollIntervalMs)
     return () => clearInterval(interval)
-  }, [fetchNotifications, pollIntervalMs])
+  }, [fetchNotifications, pollIntervalMs, workspaceId])
 
   const markOneRead = React.useCallback(async (id: string) => {
     // Optimistic update
     setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: !n.read } : n))
+      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
     )
     try {
       await apiClient.patch(`/notifications/${id}/read`)

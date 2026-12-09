@@ -1,22 +1,23 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
+import { Roles, WorkspaceId } from '../auth/decorators';
 import { DashService } from './dash.service';
 
 @Controller('dash')
+@Roles('INSTRUCTOR')
 export class DashController {
-  constructor(private readonly dashService: DashService) {}
+  constructor(private readonly dash: DashService) {}
 
-  @Get('stats')
-  getStats(@Query('workspaceId') workspaceId?: string) {
-    return this.dashService.getStats(workspaceId);
+  @Get('stats') stats(@WorkspaceId() ws: string) {
+    return this.dash.getStats(ws);
   }
 
-  @Get('recent-certifications')
-  getRecentCertifications(@Query('workspaceId') workspaceId?: string) {
-    return this.dashService.getRecentCertifications(workspaceId);
+  @Get('recent-certifications') recentCertifications(
+    @WorkspaceId() ws: string,
+  ) {
+    return this.dash.getRecentCertifications(ws);
   }
 
-  @Get('login-activity')
-  getLoginActivity(@Query('workspaceId') workspaceId?: string) {
-    return this.dashService.getLoginActivity(workspaceId);
+  @Get('login-activity') loginActivity(@WorkspaceId() ws: string) {
+    return this.dash.getLoginActivity(ws);
   }
 }

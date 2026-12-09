@@ -1,6 +1,7 @@
 "use client"
 
-import React, { useState, useEffect } from "react"
+import React, { useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Link from "next/link"
 import { 
   RefreshCw, 
@@ -15,15 +16,14 @@ import {
   Book, 
   Plus, 
   Search, 
-  Filter, 
   X, 
   Check, 
   RotateCcw, 
-  Award,
   ArrowRight,
-  ChevronRight
 } from "lucide-react"
 import { api } from "@/lib/api"
+import { errorMessage } from "@/lib/http"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 
 interface ComplianceOverview {
   compliant: number
@@ -70,22 +70,41 @@ interface ComplianceLearner {
   cycleNumber: number
 }
 
+const EMPTY_OVERVIEW: ComplianceOverview = {
+  compliant: 0,
+  non_compliant: 0,
+  expiring_soon: 0,
+  in_grace_period: 0,
+  in_progress: 0,
+  not_started: 0,
+  waived: 0,
+  no_record: 0,
+}
+
 export default function CompliancePage() {
   const [activeTab, setActiveTab] = useState<'by-course' | 'learners'>('by-course')
-  const [overview, setOverview] = useState<ComplianceOverview>({
-    compliant: 0,
-    non_compliant: 0,
-    expiring_soon: 0,
-    in_grace_period: 0,
-    in_progress: 0,
-    not_started: 0,
-    waived: 0,
-    no_record: 0,
+  const query = useQuery({
+    queryKey: ["compliance"],
+    queryFn: async () => {
+      const [overviewData, coursesData, learnersData] = await Promise.all([
+        api.compliance.getOverview(),
+        api.compliance.getCourses(),
+        api.compliance.getLearners(),
+      ])
+      return {
+        overview: { ...EMPTY_OVERVIEW, ...(overviewData ?? {}) } as ComplianceOverview,
+        courses: (Array.isArray(coursesData) ? coursesData : []) as ComplianceCourse[],
+        learners: (Array.isArray(learnersData) ? learnersData : []) as ComplianceLearner[],
+      }
+    },
   })
-  const [courses, setCourses] = useState<ComplianceCourse[]>([])
-  const [learners, setLearners] = useState<ComplianceLearner[]>([])
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
+  const qc = useQueryClient()
+  const loading = query.isLoading
+  const refreshing = query.isFetching && !query.isLoading
+  const overview = query.data?.overview ?? EMPTY_OVERVIEW
+  const courses = query.data?.courses ?? []
+  const learners = query.data?.learners ?? []
+  const [actionError, setActionError] = useState<string | null>(null)
 
   // Filters for learners tab
   const [searchQuery, setSearchQuery] = useState('')
@@ -103,38 +122,16 @@ export default function CompliancePage() {
   // Action status notification
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
 
-  const loadData = async (isRefresh = false) => {
-    try {
-      if (isRefresh) setRefreshing(true)
-      else setLoading(true)
-
-      const [overviewData, coursesData, learnersData] = await Promise.all([
-        api.compliance.getOverview(),
-        api.compliance.getCourses(),
-        api.compliance.getLearners(),
-      ])
-
-      if (overviewData) setOverview(overviewData)
-      if (Array.isArray(coursesData)) setCourses(coursesData)
-      if (Array.isArray(learnersData)) setLearners(learnersData)
-    } catch (err) {
-      console.error("Failed to load compliance data:", err)
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
+  const loadData = async () => {
+    await qc.invalidateQueries({ queryKey: ["compliance"] })
   }
-
-  useEffect(() => {
-    loadData()
-  }, [])
 
   const handleCreateComplianceCourse = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newTitle.trim()) return
-
+    if (!newTitle.trim() || isCreating) return
     try {
       setIsCreating(true)
+      setActionError(null)
       await api.compliance.createCourse({
         title: newTitle.trim(),
         description: newDescription.trim(),
@@ -146,35 +143,31 @@ export default function CompliancePage() {
       setNewDescription('')
       setActionSuccess("Compliance course created successfully!")
       setTimeout(() => setActionSuccess(null), 4000)
-      await loadData(true)
+      await loadData()
     } catch (err) {
-      console.error("Failed to create compliance course:", err)
+      setActionError(errorMessage(err))
     } finally {
       setIsCreating(false)
     }
   }
 
-  const handleWaive = async (courseId: string, userId: string, learnerName: string) => {
+  const runAction = async (fn: () => Promise<unknown>, okMessage: string) => {
     try {
-      await api.compliance.waive(courseId, userId)
-      setActionSuccess(`Waived compliance requirement for ${learnerName}`)
+      setActionError(null)
+      await fn()
+      setActionSuccess(okMessage)
       setTimeout(() => setActionSuccess(null), 4000)
-      await loadData(true)
+      await loadData()
     } catch (err) {
-      console.error("Failed to waive compliance:", err)
+      setActionError(errorMessage(err))
     }
   }
 
-  const handleReset = async (courseId: string, userId: string, learnerName: string) => {
-    try {
-      await api.compliance.reset(courseId, userId)
-      setActionSuccess(`Reset compliance cycle for ${learnerName}`)
-      setTimeout(() => setActionSuccess(null), 4000)
-      await loadData(true)
-    } catch (err) {
-      console.error("Failed to reset compliance:", err)
-    }
-  }
+  const handleWaive = (courseId: string, userId: string, learnerName: string) =>
+    runAction(() => api.compliance.waive(courseId, userId), `Waived compliance requirement for ${learnerName}`)
+
+  const handleReset = (courseId: string, userId: string, learnerName: string) =>
+    runAction(() => api.compliance.reset(courseId, userId), `Reset compliance cycle for ${learnerName}`)
 
   const filteredLearners = learners.filter((l) => {
     const matchesSearch =
@@ -237,6 +230,12 @@ export default function CompliancePage() {
 
   return (
     <div className="p-8 max-w-[1300px] mx-auto text-gray-200">
+      {query.isError || actionError ? (
+        <div role="alert" className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+          <span>{actionError ?? errorMessage(query.error, "Could not load compliance data.")}</span>
+          {query.isError ? <button type="button" onClick={() => void query.refetch()} className="rounded-md border border-red-400/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10">Try again</button> : <button type="button" onClick={() => setActionError(null)} className="text-xs underline">Dismiss</button>}
+        </div>
+      ) : null}
       {/* Action Notification Alert */}
       {actionSuccess && (
         <div className="mb-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-between text-sm animate-in fade-in slide-in-from-top-2 duration-300">
@@ -273,7 +272,7 @@ export default function CompliancePage() {
             New Compliance Course
           </button>
           <button
-            onClick={() => loadData(true)}
+            onClick={() => loadData()}
             disabled={loading || refreshing}
             className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-gray-300 bg-[#09090b] border border-white/10 rounded-lg hover:bg-white/5 transition-colors disabled:opacity-50"
           >
@@ -574,6 +573,7 @@ export default function CompliancePage() {
                         <div className="flex items-center gap-2.5">
                           <div className="w-8 h-8 rounded-full bg-blue-600/20 text-blue-400 flex items-center justify-center font-bold text-xs">
                             {learner.learnerAvatar ? (
+                              // eslint-disable-next-line @next/next/no-img-element
                               <img src={learner.learnerAvatar} alt={learner.learnerName} className="w-8 h-8 rounded-full" />
                             ) : (
                               learner.learnerName.charAt(0)
@@ -632,27 +632,21 @@ export default function CompliancePage() {
       )}
 
       {/* Create Compliance Course Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-          <div className="bg-[#0e0e11] border border-white/10 rounded-2xl w-full max-w-lg p-6 shadow-2xl space-y-6">
+      <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
+        <DialogContent className="max-w-lg space-y-2 bg-[#0e0e11] border-white/10">
+          <div className="space-y-6">
             <div className="flex items-center justify-between border-b border-white/10 pb-4">
               <div>
-                <h3 className="text-lg font-bold text-white">Create Compliance Course</h3>
-                <p className="text-xs text-gray-400">Configure recurring training, validity windows, and grace periods.</p>
+                <DialogTitle className="text-lg font-bold text-white">Create Compliance Course</DialogTitle>
+                <DialogDescription className="text-xs text-gray-400">Configure recurring training, validity windows, and grace periods.</DialogDescription>
               </div>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-gray-400 hover:text-white transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
             </div>
 
             <form onSubmit={handleCreateComplianceCourse} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1.5">Course Title *</label>
+                <label htmlFor="cc-title" className="block text-xs font-semibold text-gray-300 mb-1.5">Course Title *</label>
                 <input
-                  type="text"
+                  id="cc-title" type="text"
                   required
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
@@ -662,9 +656,9 @@ export default function CompliancePage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1.5">Description</label>
+                <label htmlFor="cc-desc" className="block text-xs font-semibold text-gray-300 mb-1.5">Description</label>
                 <textarea
-                  rows={3}
+                  id="cc-desc" rows={3}
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
                   placeholder="Describe compliance standards, regulations covered, and learning outcomes..."
@@ -674,10 +668,10 @@ export default function CompliancePage() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-300 mb-1.5">Validity Period (Months)</label>
+                  <label htmlFor="cc-validity" className="block text-xs font-semibold text-gray-300 mb-1.5">Validity Period (Months)</label>
                   <input
                     type="number"
-                    min={1}
+                    id="cc-validity" min={1}
                     max={36}
                     value={newValidityMonths}
                     onChange={(e) => setNewValidityMonths(Number(e.target.value))}
@@ -687,10 +681,10 @@ export default function CompliancePage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-300 mb-1.5">Grace Period (Days)</label>
+                  <label htmlFor="cc-grace" className="block text-xs font-semibold text-gray-300 mb-1.5">Grace Period (Days)</label>
                   <input
                     type="number"
-                    min={0}
+                    id="cc-grace" min={0}
                     max={90}
                     value={newGracePeriodDays}
                     onChange={(e) => setNewGracePeriodDays(Number(e.target.value))}
@@ -718,8 +712,8 @@ export default function CompliancePage() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -1,6 +1,7 @@
 "use client"
 
-import React, { useState, useEffect, useId } from "react"
+import React, { useState, useId } from "react"
+import { useQuery } from "@tanstack/react-query"
 import Link from "next/link"
 import { 
   Eye, 
@@ -11,14 +12,10 @@ import {
   TrendingUp, 
   RefreshCw, 
   Globe, 
-  Award, 
   ArrowUpRight, 
-  BarChart3, 
-  Layers, 
-  Sparkles,
-  Calendar
 } from "lucide-react"
 import { api } from "@/lib/api"
+import { errorMessage } from "@/lib/http"
 
 type TimeRange = 7 | 30 | 90
 
@@ -75,67 +72,42 @@ const COUNTRY_FLAGS: Record<string, string> = {
   "Brazil": "🇧🇷",
 }
 
+const EMPTY_TOTALS: LandingStatsTotals = { landingViews: 0, coursePageViews: 0, uniqueVisitors: 0, enrollments: 0, completions: 0, conversionRate: 0 }
+
 export default function AnalyticsPage() {
   const [range, setRange] = useState<TimeRange>(30)
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
   const [activeTooltip, setActiveTooltip] = useState<SparklineItem | null>(null)
   const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null)
 
-  const [totals, setTotals] = useState<LandingStatsTotals>({
-    landingViews: 0,
-    coursePageViews: 0,
-    uniqueVisitors: 0,
-    enrollments: 0,
-    completions: 0,
-    conversionRate: 0,
+  const query = useQuery({
+    queryKey: ["analytics", range],
+    queryFn: async () => {
+      const [landingRes, funnelRes, countryRes, topRes] = await Promise.all([
+        api.analytics.getLandingStats(range),
+        api.analytics.getCourseFunnel(range),
+        api.analytics.getCountryBreakdown(range),
+        api.analytics.getTopCourses(range),
+      ])
+      return {
+        totals: { ...EMPTY_TOTALS, ...(landingRes?.totals ?? {}) } as LandingStatsTotals,
+        sparkline: (landingRes?.sparkline ?? []) as SparklineItem[],
+        funnelSteps: (funnelRes?.steps ?? []) as FunnelStep[],
+        countries: (Array.isArray(countryRes) ? countryRes : []) as CountryItem[],
+        topCourses: (Array.isArray(topRes) ? topRes : []) as TopCourseItem[],
+      }
+    },
   })
-  const [sparkline, setSparkline] = useState<SparklineItem[]>([])
-  const [funnelSteps, setFunnelSteps] = useState<FunnelStep[]>([])
-  const [countries, setCountries] = useState<CountryItem[]>([])
-  const [topCourses, setTopCourses] = useState<TopCourseItem[]>([])
+  const loading = query.isLoading
+  const refreshing = query.isFetching && !query.isLoading
+  const totals = query.data?.totals ?? EMPTY_TOTALS
+  const sparkline = query.data?.sparkline ?? []
+  const funnelSteps = query.data?.funnelSteps ?? []
+  const countries = query.data?.countries ?? []
+  const topCourses = query.data?.topCourses ?? []
 
   const chartGradientId = useId()
 
-  const loadData = async (selectedRange: TimeRange, isRefresh = false) => {
-    try {
-      if (isRefresh) setRefreshing(true)
-      else setLoading(true)
-
-      const [landingRes, funnelRes, countryRes, topRes] = await Promise.all([
-        api.analytics.getLandingStats(selectedRange),
-        api.analytics.getCourseFunnel(selectedRange),
-        api.analytics.getCountryBreakdown(selectedRange),
-        api.analytics.getTopCourses(selectedRange),
-      ])
-
-      if (landingRes) {
-        setTotals(landingRes.totals || {})
-        setSparkline(landingRes.sparkline || [])
-      }
-      if (funnelRes && funnelRes.steps) {
-        setFunnelSteps(funnelRes.steps)
-      }
-      if (Array.isArray(countryRes)) {
-        setCountries(countryRes)
-      }
-      if (Array.isArray(topRes)) {
-        setTopCourses(topRes)
-      }
-    } catch (err) {
-      console.error("Failed to load analytics data:", err)
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }
-
-  useEffect(() => {
-    loadData(range)
-  }, [range])
-
   const maxViews = Math.max(...sparkline.map((s) => s.views), 10)
-  const maxEnrollments = Math.max(...sparkline.map((s) => s.enrollments), 5)
 
   // Generate SVG path for trend chart
   const chartWidth = 900
@@ -182,6 +154,7 @@ export default function AnalyticsPage() {
               <button
                 key={r}
                 onClick={() => setRange(r)}
+                aria-pressed={range === r}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
                   range === r
                     ? "bg-blue-600 text-white shadow-sm"
@@ -194,7 +167,7 @@ export default function AnalyticsPage() {
           </div>
 
           <button
-            onClick={() => loadData(range, true)}
+            onClick={() => void query.refetch()}
             disabled={loading || refreshing}
             className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-gray-300 bg-[#09090b] border border-white/10 rounded-lg hover:bg-white/5 transition-colors disabled:opacity-50"
             title="Refresh analytics data"
@@ -204,6 +177,13 @@ export default function AnalyticsPage() {
           </button>
         </div>
       </div>
+
+      {query.isError ? (
+        <div role="alert" className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+          <span>{errorMessage(query.error, "Could not load analytics.")}</span>
+          <button type="button" onClick={() => void query.refetch()} className="rounded-md border border-red-400/40 px-3 py-1 text-xs font-medium hover:bg-red-500/10">Try again</button>
+        </div>
+      ) : null}
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 mb-8">
@@ -371,7 +351,7 @@ export default function AnalyticsPage() {
                     cy={pt.y}
                     r="3.5"
                     className="fill-blue-500 stroke-[#09090b] stroke-2 hover:r-5 transition-all cursor-pointer"
-                    onMouseEnter={(e) => {
+                    onMouseEnter={() => {
                       setActiveTooltip(pt.item)
                       setTooltipPos({ x: pt.x, y: pt.y })
                     }}

@@ -1,21 +1,34 @@
 "use client"
 
-import { useState } from "react"
+import * as React from "react"
 import Link from "next/link"
-import { Loader2, CheckCircle2 } from "lucide-react"
+import { CheckCircle2 } from "lucide-react"
+import { authHttp, errorMessage } from "@/lib/http"
+import { Field, FormAlert, SubmitButton } from "../_components/fields"
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export default function ForgotPasswordPage() {
-  const [loading, setLoading] = useState(false)
-  const [email, setEmail] = useState("")
-  const [submitted, setSubmitted] = useState(false)
+  const [loading, setLoading] = React.useState(false)
+  const [email, setEmail] = React.useState("")
+  const [fieldError, setFieldError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<string | null>(null)
+  const [submitted, setSubmitted] = React.useState(false)
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    setError(null)
+    if (!EMAIL_RE.test(email.trim())) return setFieldError("Enter a valid email address.")
+    setFieldError(null)
     setLoading(true)
-    // Mock recovery logic
-    await new Promise(r => setTimeout(r, 1000))
-    setLoading(false)
-    setSubmitted(true)
+    try {
+      await authHttp.post("/auth/forgot-password", { email: email.trim() })
+      setSubmitted(true)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -24,43 +37,25 @@ export default function ForgotPasswordPage() {
         <>
           <div className="text-center mb-8">
             <h1 className="text-2xl font-bold text-foreground">Reset password</h1>
-            <p className="text-sm text-muted-foreground mt-2">Enter your email and we'll send you a recovery link</p>
+            <p className="text-sm text-muted-foreground mt-2">Enter your email and we&apos;ll send you a recovery link</p>
           </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-foreground mb-1">Email</label>
-              <input 
-                type="email" 
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@domain.com"
-                className="w-full bg-background border border-border rounded-lg p-2.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-colors"
-              />
-            </div>
-
-            <button 
-              type="submit" 
-              disabled={loading}
-              className="w-full bg-primary text-primary-foreground font-semibold rounded-lg p-2.5 mt-4 hover:bg-primary/90 transition-colors flex justify-center items-center h-10 disabled:opacity-70"
-            >
-              {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Send recovery link"}
-            </button>
+          <form onSubmit={submit} noValidate className="space-y-4">
+            <FormAlert message={error} />
+            <Field label="Email" type="email" autoComplete="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@domain.com" error={fieldError} />
+            <SubmitButton loading={loading}>Send recovery link</SubmitButton>
           </form>
         </>
       ) : (
-        <div className="text-center py-4">
+        <div className="text-center py-4" role="status">
           <div className="w-12 h-12 bg-green-500/10 text-green-500 rounded-full flex items-center justify-center mx-auto mb-4">
-            <CheckCircle2 className="w-6 h-6" />
+            <CheckCircle2 className="w-6 h-6" aria-hidden />
           </div>
           <h2 className="text-xl font-bold text-foreground mb-2">Check your email</h2>
           <p className="text-sm text-muted-foreground">
-            We've sent a password recovery link to <strong>{email}</strong>
+            If an account exists for <strong>{email}</strong>, a password reset link is on its way.
           </p>
         </div>
       )}
-
       <div className="mt-6 text-center text-sm text-muted-foreground">
         Remember your password?{" "}
         <Link href="/login" className="text-primary hover:underline font-medium">

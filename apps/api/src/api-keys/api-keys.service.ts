@@ -1,7 +1,21 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { randomBytes } from 'crypto';
+import { sha256 } from '../auth/jwt-auth.guard';
+import type { AuthUser } from '../auth/auth.types';
+
+const PUBLIC_SELECT = {
+  id: true,
+  name: true,
+  keyPrefix: true,
+  scopes: true,
+  createdAt: true,
+  lastUsedAt: true,
+  expiresAt: true,
+  revokedAt: true,
+  createdById: true,
+} as const;
 
 @Injectable()
 export class ApiKeysService {
@@ -10,61 +24,79 @@ export class ApiKeysService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  async findAll(workspaceId?: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
+  findAll(workspaceId: string) {
     return this.prisma.apiKey.findMany({
-      where: { workspaceId: wsId },
+      where: { workspaceId },
       orderBy: { createdAt: 'desc' },
+      select: PUBLIC_SELECT,
     });
   }
 
-  async create(workspaceId: string, name: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    const key = `gk_live_${randomBytes(20).toString('hex')}`;
-
-    const apiKey = await this.prisma.apiKey.create({
+  async create(
+    user: AuthUser,
+    dto: { name: string; scopes?: string[]; expiresInDays?: number },
+  ) {
+    const key = `gk_live_${randomBytes(32).toString('base64url')}`;
+    const expiresAt = dto.expiresInDays
+      ? new Date(Date.now() + dto.expiresInDays * 86_400_000)
+      : null;
+    const created = await this.prisma.apiKey.create({
       data: {
-        workspaceId: wsId,
-        name: name || 'Production API Key',
-        key,
-        lastUsedAt: new Date(),
+        workspaceId: user.workspaceId,
+        name: dto.name,
+        keyPrefix: key.slice(0, 16), // "gk_live_" + 8 random chars: non-secret identifier
+        keyHash: sha256(key),
+        scopes: dto.scopes ?? [],
+        expiresAt,
+        createdById: user.id,
       },
+      select: PUBLIC_SELECT,
     });
-
-    // Fire API_KEY notification
-    await this.notifications.create({
-      workspaceId: wsId,
-      type: 'API_KEY',
-      title: 'New API Key Created',
-      message: `API Key "${apiKey.name}" was generated. Keep this token secret.`,
-      link: '/api-settings',
-    });
-
-    return apiKey;
+    await this.safeNotify(
+      user.workspaceId,
+      'New API Key Created',
+      `API key "${created.name}" was created. Keep it secret.`,
+    );
+    return { ...created, key }; // the only time the full key is ever returned
   }
 
-  async remove(id: string, workspaceId?: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
+  async revoke(id: string, user: AuthUser) {
     const existing = await this.prisma.apiKey.findFirst({
-      where: { id, workspaceId: wsId },
+      where: { id, workspaceId: user.workspaceId },
     });
-
-    if (!existing) {
-      const fallback = await this.prisma.apiKey.findUnique({ where: { id } });
-      if (!fallback) throw new NotFoundException(`API key with ID ${id} not found`);
-      return this.prisma.apiKey.delete({ where: { id } });
+    if (!existing) throw new NotFoundException('API key not found');
+    if (!existing.revokedAt) {
+      await this.prisma.apiKey.updateMany({
+        where: { id, workspaceId: user.workspaceId },
+        data: { revokedAt: new Date() },
+      });
+      await this.safeNotify(
+        user.workspaceId,
+        'API Key Revoked',
+        `API key "${existing.name}" was revoked and can no longer be used.`,
+      );
     }
-
-    const deleted = await this.prisma.apiKey.delete({ where: { id } });
-
-    await this.notifications.create({
-      workspaceId: wsId,
-      type: 'API_KEY',
-      title: 'API Key Revoked',
-      message: `API Key "${deleted.name}" was revoked and can no longer be used.`,
-      link: '/api-settings',
+    return this.prisma.apiKey.findFirst({
+      where: { id, workspaceId: user.workspaceId },
+      select: PUBLIC_SELECT,
     });
+  }
 
-    return deleted;
+  private async safeNotify(
+    workspaceId: string,
+    title: string,
+    message: string,
+  ) {
+    try {
+      await this.notifications.create({
+        workspaceId,
+        type: 'API_KEY',
+        title,
+        message,
+        link: '/api-settings',
+      });
+    } catch {
+      /* notification failure must not fail the key operation */
+    }
   }
 }
