@@ -6,10 +6,23 @@
     "dev": "turbo run dev",
     "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
-    "check-types": "turbo run check-types"
+    "check-types": "turbo run check-types",
+    "db:generate": "npm run db:generate -w database",
+    "db:migrate:deploy": "npm run db:migrate:deploy -w database",
+    "db:migrate:dev": "npm run db:migrate:dev -w database",
+    "db:seed": "npm run db:seed -w database",
+    "test": "turbo run test",
+    "test:api": "npm run test -w api && npm run test:e2e -w api",
+    "test:web": "npm run test -w web",
+    "e2e": "playwright test",
+    "e2e:install": "playwright install chromium",
+    "infra:up": "docker compose -f docker-compose.dev.yml up -d",
+    "infra:down": "docker compose -f docker-compose.dev.yml down"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "prettier": "^3.7.4",
+    "prisma": "^5.22.0",
     "turbo": "^2.9.16",
     "typescript": "5.9.2"
   },
@@ -20,5 +33,13 @@
   "workspaces": [
     "apps/*",
     "packages/*"
-  ]
+  ],
+  "allowScripts": {
+    "prisma@5.22.0": true,
+    "@prisma/client@5.22.0": true,
+    "@prisma/engines@5.22.0": true
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0"
+  }
 }

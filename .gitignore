@@ -41,3 +41,8 @@ yarn-error.log*
 *.pem
 *.db
 *.db-journal
+
+# E2E
+.next-e2e/
+playwright-report/
+test-results/
