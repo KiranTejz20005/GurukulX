@@ -1,17 +1,15 @@
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
-import { ValidationPipe } from '@nestjs/common';
-import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
+import { configureApp } from './app.setup';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
-  
-  app.enableCors();
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalFilters(new GlobalExceptionFilter());
-  
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.set('trust proxy', 1);
+  configureApp(app);
+  app.enableShutdownHooks();
   const port = process.env.PORT ?? 3005;
-  await app.listen(port);
-  console.log(`🚀 GurukulX API running on http://localhost:${port}`);
+  await app.listen(port, '0.0.0.0');
+  console.log(`GurukulX API listening on :${port}`);
 }
 bootstrap();

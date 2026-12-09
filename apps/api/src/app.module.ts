@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { AppController } from './app.controller';
-import { AppService } from './app.service';
 import { CoursesModule } from './courses/courses.module';
 import { ModulesModule } from './modules/modules.module';
 import { LessonsModule } from './lessons/lessons.module';
@@ -19,10 +18,21 @@ import { AudienceModule } from './audience/audience.module';
 import { TagsModule } from './tags/tags.module';
 import { WidgetsModule } from './widgets/widgets.module';
 import { ApiKeysModule } from './api-keys/api-keys.module';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { APP_GUARD } from '@nestjs/core';
+import { MailModule } from './mail/mail.module';
+import { EnrollmentsModule } from './enrollments/enrollments.module';
+import { PublicModule } from './public/public.module';
+import { StorageModule } from './storage/storage.module';
 
 @Module({
   imports: [
+    ThrottlerModule.forRoot([
+      { ttl: 60_000, limit: process.env.NODE_ENV === 'test' ? 100_000 : 300 },
+    ]),
     PrismaModule,
+    MailModule,
+    StorageModule,
     AuthModule,
     NotificationsModule,
     ForumsModule,
@@ -40,8 +50,10 @@ import { ApiKeysModule } from './api-keys/api-keys.module';
     TagsModule,
     WidgetsModule,
     ApiKeysModule,
+    EnrollmentsModule,
+    PublicModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}
