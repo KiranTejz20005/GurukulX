@@ -1,74 +1,80 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Delete,
-  Patch,
   Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
   Param,
+  Patch,
+  Post,
   Query,
-  Headers,
 } from '@nestjs/common';
+import { CurrentUser, Roles, WorkspaceId } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
+import { PageQueryDto } from '../common/admin-pagination';
 import { AudienceService } from './audience.service';
+import {
+  InviteDto,
+  MembersQueryDto,
+  ResetProgressDto,
+  UpdateRoleDto,
+} from './dto/audience.dto';
 
 @Controller('audience')
 export class AudienceController {
-  constructor(private readonly audienceService: AudienceService) {}
+  constructor(private readonly audience: AudienceService) {}
 
   @Get('members')
-  getMembers(
-    @Headers('x-workspace-id') workspaceId: string,
-    @Query('search') search?: string,
-    @Query('role') role?: string,
-  ) {
-    return this.audienceService.getMembers(workspaceId || 'dev-workspace-123', search, role);
+  @Roles('INSTRUCTOR')
+  members(@WorkspaceId() ws: string, @Query() q: MembersQueryDto) {
+    return this.audience.getMembers(ws, q);
   }
 
   @Post('invite')
-  inviteMember(
-    @Headers('x-workspace-id') workspaceId: string,
-    @Body() body: { email: string; role: string },
-  ) {
-    return this.audienceService.inviteMember(
-      workspaceId || 'dev-workspace-123',
-      body.email,
-      body.role,
-    );
+  @Roles('INSTRUCTOR')
+  invite(@CurrentUser() user: AuthUser, @Body() dto: InviteDto) {
+    return this.audience.inviteMember(user, dto.email, dto.role);
   }
 
   @Get('invites')
-  getPendingInvites(@Headers('x-workspace-id') workspaceId: string) {
-    return this.audienceService.getPendingInvites(workspaceId || 'dev-workspace-123');
+  @Roles('INSTRUCTOR')
+  invites(@WorkspaceId() ws: string, @Query() q: PageQueryDto) {
+    return this.audience.getPendingInvites(ws, q);
+  }
+
+  @Post('invites/:id/resend')
+  @HttpCode(200)
+  @Roles('INSTRUCTOR')
+  resend(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.audience.resendInvite(user, id);
   }
 
   @Delete('invites/:id')
-  revokeInvite(@Param('id') inviteId: string) {
-    return this.audienceService.revokeInvite(inviteId);
+  @Roles('INSTRUCTOR')
+  revoke(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.audience.revokeInvite(user, id);
   }
 
   @Post('reset-progress')
-  resetStudentProgress(@Body() body: { courseId: string; userId: string }) {
-    return this.audienceService.resetStudentProgress(body.courseId, body.userId);
-  }
-
-  @Delete('members/:userId')
-  removeMember(
-    @Headers('x-workspace-id') workspaceId: string,
-    @Param('userId') userId: string,
-  ) {
-    return this.audienceService.removeMember(workspaceId || 'dev-workspace-123', userId);
+  @HttpCode(200)
+  @Roles('INSTRUCTOR')
+  resetProgress(@WorkspaceId() ws: string, @Body() dto: ResetProgressDto) {
+    return this.audience.resetStudentProgress(ws, dto.courseId, dto.userId);
   }
 
   @Patch('members/:userId/role')
-  updateMemberRole(
-    @Headers('x-workspace-id') workspaceId: string,
+  @Roles('ADMIN')
+  updateRole(
+    @CurrentUser() user: AuthUser,
     @Param('userId') userId: string,
-    @Body() body: { role: string },
+    @Body() dto: UpdateRoleDto,
   ) {
-    return this.audienceService.updateMemberRole(
-      workspaceId || 'dev-workspace-123',
-      userId,
-      body.role,
-    );
+    return this.audience.updateMemberRole(user, userId, dto.role);
+  }
+
+  @Delete('members/:userId')
+  @Roles('ADMIN')
+  remove(@CurrentUser() user: AuthUser, @Param('userId') userId: string) {
+    return this.audience.removeMember(user, userId);
   }
 }
