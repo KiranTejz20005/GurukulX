@@ -1,472 +1,260 @@
-const { PrismaClient } = require('../../../node_modules/@prisma/client');
+/**
+ * Idempotent demo seed. Safe to run any number of times: every row is keyed on a unique field
+ * (email, slug, certificate number, ...) or looked up by a natural key before creation.
+ *
+ * Env:
+ *   SEED_ADMIN_PASSWORD  password for ALL demo users (required in production, defaults to a dev value otherwise)
+ *   SEED_DEMO=true       required to seed demo users when NODE_ENV=production
+ *   SEED_API_KEY         optional: creates a demo API key with this exact value (must start with gk_live_)
+ */
+import { createHash } from 'node:crypto';
+import { PrismaClient, Role, CourseType, LessonType } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
 
-async function main() {
-  console.log('🌱 Starting GurukulX database seeding...');
+const isProd = process.env.NODE_ENV === 'production';
+if (isProd && process.env.SEED_DEMO !== 'true') {
+  console.error('Refusing to seed demo users with NODE_ENV=production (set SEED_DEMO=true to override).');
+  process.exit(1);
+}
+const password = process.env.SEED_ADMIN_PASSWORD ?? (isProd ? '' : 'Password123!');
+if (!password || password.length < 8) {
+  console.error('SEED_ADMIN_PASSWORD must be set (min 8 chars).');
+  process.exit(1);
+}
 
-  // Clean existing data in dependency order
-  await prisma.notification.deleteMany({});
-  await prisma.widgetVersion.deleteMany({});
-  await prisma.widgetCourse.deleteMany({});
-  await prisma.widget.deleteMany({});
-  await prisma.forumPost.deleteMany({});
-  await prisma.forum.deleteMany({});
-  await prisma.submission.deleteMany({});
-  await prisma.assignment.deleteMany({});
-  await prisma.quizAttempt.deleteMany({});
-  await prisma.quiz.deleteMany({});
-  await prisma.progress.deleteMany({});
-  await prisma.lesson.deleteMany({});
-  await prisma.module.deleteMany({});
-  await prisma.enrollment.deleteMany({});
-  await prisma.courseTag.deleteMany({});
-  await prisma.programCourse.deleteMany({});
-  await prisma.program.deleteMany({});
-  await prisma.courseCompletionRecord.deleteMany({});
-  await prisma.certificate.deleteMany({});
-  await prisma.analyticsPageEvent.deleteMany({});
-  await prisma.analyticsOrgDaily.deleteMany({});
-  await prisma.analyticsCountryDaily.deleteMany({});
-  await prisma.analyticsCourseDaily.deleteMany({});
-  await prisma.apiKey.deleteMany({});
-  await prisma.media.deleteMany({});
-  await prisma.tag.deleteMany({});
-  await prisma.tagGroup.deleteMany({});
-  await prisma.course.deleteMany({});
-  await prisma.workspaceInvite.deleteMany({});
-  await prisma.workspaceMember.deleteMany({});
-  await prisma.workspace.deleteMany({});
-  await prisma.user.deleteMany({});
+const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+const daysAgo = (n: number) => {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - n);
+  return d;
+};
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
-  // 1. Create Users with deterministic IDs matching dev headers
-  const adminUser = await prisma.user.create({
-    data: {
-      id: 'dev-user-123',
-      email: 'admin@gurukulx.dev',
-      name: 'GurukulX Admin',
-      image: 'https://api.dicebear.com/7.x/avataaars/svg?seed=GurukulAdmin',
-    },
+async function upsertUser(email: string, name: string, passwordHash: string) {
+  return prisma.user.upsert({
+    where: { email },
+    update: { name },
+    create: { email, name, passwordHash, emailVerifiedAt: new Date() },
   });
+}
 
-  const instructorUser = await prisma.user.create({
-    data: {
-      id: 'instructor-user-123',
-      email: 'instructor@gurukulx.dev',
-      name: 'Sarah Connor (Lead Instructor)',
-      image: 'https://api.dicebear.com/7.x/avataaars/svg?seed=SarahInstructor',
-    },
+async function upsertMember(userId: string, workspaceId: string, role: Role) {
+  return prisma.workspaceMember.upsert({
+    where: { userId_workspaceId: { userId, workspaceId } },
+    update: { role },
+    create: { userId, workspaceId, role },
   });
+}
 
-  const studentUser = await prisma.user.create({
-    data: {
-      id: 'student-user-123',
-      email: 'student@gurukulx.dev',
-      name: 'Kiran Teja',
-      image: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Kiran',
-    },
+async function seedWorkspace(opts: {
+  slug: string;
+  name: string;
+  admin: { id: string };
+  instructor: { id: string };
+  student: { id: string };
+  courseTitles: [string, string];
+  salt: string;
+}) {
+  const { slug, name, admin, instructor, student } = opts;
+  const workspace = await prisma.workspace.upsert({
+    where: { slug },
+    update: { name },
+    create: { slug, name, branding: JSON.stringify({ primaryColor: '#2563eb', theme: 'dark' }) },
   });
+  await upsertMember(admin.id, workspace.id, 'ADMIN');
+  await upsertMember(instructor.id, workspace.id, 'INSTRUCTOR');
+  await upsertMember(student.id, workspace.id, 'STUDENT');
 
-  // 2. Create Workspace with deterministic ID matching dev headers
-  const workspace = await prisma.workspace.create({
-    data: {
-      id: 'dev-workspace-123',
-      name: 'GurukulX Academy',
-      slug: 'gurukulx',
-      customDomain: 'academy.gurukulx.dev',
-      branding: JSON.stringify({
-        primaryColor: '#2563eb',
-        theme: 'dark',
-        heroTitle: 'Welcome to GurukulX Academy',
-        heroSubtitle: 'Master high-performance fullstack engineering, architectures, and automated agent verification.',
-      }),
-    },
+  // Tags
+  let group = await prisma.tagGroup.findFirst({ where: { workspaceId: workspace.id, name: 'Difficulty' } });
+  group ??= await prisma.tagGroup.create({
+    data: { workspaceId: workspace.id, name: 'Difficulty', selectionMode: 'SINGLE' },
   });
+  const tagIds: string[] = [];
+  for (const [tag, color] of [['Beginner', '#10b981'], ['Advanced', '#8b5cf6']] as const) {
+    let t = await prisma.tag.findFirst({ where: { workspaceId: workspace.id, name: tag } });
+    t ??= await prisma.tag.create({ data: { workspaceId: workspace.id, groupId: group.id, name: tag, color } });
+    tagIds.push(t.id);
+  }
 
-  // 3. Create Workspace Members
-  await prisma.workspaceMember.createMany({
-    data: [
-      { userId: adminUser.id, workspaceId: workspace.id, role: 'ADMIN' },
-      { userId: instructorUser.id, workspaceId: workspace.id, role: 'INSTRUCTOR' },
-      { userId: studentUser.id, workspaceId: workspace.id, role: 'STUDENT' },
-    ],
-  });
+  // Courses
+  const courses = [];
+  for (const [i, title] of opts.courseTitles.entries()) {
+    let course = await prisma.course.findFirst({ where: { workspaceId: workspace.id, title } });
+    course ??= await prisma.course.create({
+      data: {
+        workspaceId: workspace.id,
+        instructorId: instructor.id,
+        title,
+        description: `${title}: demo course for ${name}.`,
+        type: i === 1 ? CourseType.COMPLIANCE : CourseType.SELF_PACED,
+        published: true,
+      },
+    });
+    await prisma.courseTag.upsert({
+      where: { courseId_tagId: { courseId: course.id, tagId: tagIds[i] } },
+      update: {},
+      create: { courseId: course.id, tagId: tagIds[i] },
+    });
+    courses.push(course);
+  }
 
-  // 4. Create Tag Groups and Tags
-  const difficultyGroup = await prisma.tagGroup.create({
-    data: {
-      workspaceId: workspace.id,
-      name: 'Difficulty Level',
-      description: 'Course complexity classification',
-      selectionMode: 'SINGLE',
-    },
-  });
+  // Module + lessons (course 1)
+  const main = courses[0];
+  let mod = await prisma.module.findFirst({ where: { courseId: main.id, order: 1 } });
+  mod ??= await prisma.module.create({ data: { courseId: main.id, title: 'Module 1: Getting started', order: 1 } });
 
-  const domainGroup = await prisma.tagGroup.create({
-    data: {
-      workspaceId: workspace.id,
-      name: 'Engineering Domain',
-      description: 'Core subject area',
-      selectionMode: 'MULTI',
-    },
-  });
-
-  const tagBeginner = await prisma.tag.create({
-    data: { workspaceId: workspace.id, groupId: difficultyGroup.id, name: 'Beginner', color: '#10b981' },
-  });
-  const tagIntermediate = await prisma.tag.create({
-    data: { workspaceId: workspace.id, groupId: difficultyGroup.id, name: 'Intermediate', color: '#3b82f6' },
-  });
-  const tagAdvanced = await prisma.tag.create({
-    data: { workspaceId: workspace.id, groupId: difficultyGroup.id, name: 'Advanced', color: '#8b5cf6' },
-  });
-
-  const tagFullstack = await prisma.tag.create({
-    data: { workspaceId: workspace.id, groupId: domainGroup.id, name: 'Fullstack', color: '#06b6d4' },
-  });
-  const tagBackend = await prisma.tag.create({
-    data: { workspaceId: workspace.id, groupId: domainGroup.id, name: 'Backend', color: '#10b981' },
-  });
-
-  // 5. Create Courses
-  const course1 = await prisma.course.create({
-    data: {
-      title: 'Fullstack Next.js 16 & React 19 Mastery',
-      description: 'Build high-performance monorepo web applications using Next.js App Router, Tailwind CSS, and Prisma.',
-      workspaceId: workspace.id,
-      instructorId: instructorUser.id,
-      published: true,
-      thumbnail: 'https://images.unsplash.com/photo-1555066931-4365d14bab8c?w=800&auto=format&fit=crop&q=80',
-    },
-  });
-
-  const course2 = await prisma.course.create({
-    data: {
-      title: 'Advanced NestJS 11 & Microservices Architecture',
-      description: 'Master backend engineering, dependency injection, custom guards, RxJS, and clean enterprise API design.',
-      workspaceId: workspace.id,
-      instructorId: instructorUser.id,
-      published: true,
-      thumbnail: 'https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?w=800&auto=format&fit=crop&q=80',
-    },
-  });
-
-  const courseCompliance = await prisma.course.create({
-    data: {
-      title: 'Enterprise Security & Compliance 2026',
-      description: 'Mandatory annual safety, data privacy, and SOC2 compliance certification for engineering staff.',
-      workspaceId: workspace.id,
-      instructorId: adminUser.id,
-      type: 'COMPLIANCE',
-      validityMonths: 12,
-      gracePeriodDays: 14,
-      published: true,
-      thumbnail: 'https://images.unsplash.com/photo-1563986768609-322da13575f3?w=800&auto=format&fit=crop&q=80',
-    },
-  });
-
-  // Associate tags
-  await prisma.courseTag.createMany({
-    data: [
-      { courseId: course1.id, tagId: tagIntermediate.id },
-      { courseId: course1.id, tagId: tagFullstack.id },
-      { courseId: course2.id, tagId: tagAdvanced.id },
-      { courseId: course2.id, tagId: tagBackend.id },
-    ],
-  });
-
-  // 6. Create Modules & Lessons for Course 1
-  const module1 = await prisma.module.create({
-    data: {
-      courseId: course1.id,
-      title: 'Module 1: Monorepo Setup & Architecture',
-      order: 1,
-    },
-  });
-
-  const lesson1 = await prisma.lesson.create({
-    data: {
-      moduleId: module1.id,
-      title: 'Introduction to Turborepo & App Structure',
-      type: 'TEXT',
-      content: '### Welcome to GurukulX Monorepo Architecture\nIn this lesson we cover turborepo pipelines, workspace package sharing, and build caching.',
-      order: 1,
-      isPublished: true,
-    },
-  });
-
-  const lesson2 = await prisma.lesson.create({
-    data: {
-      moduleId: module1.id,
-      title: 'Next.js 16 Server Components & Hydration Best Practices',
-      type: 'VIDEO',
-      videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-      order: 2,
-      isPublished: true,
-    },
-  });
-
-  const lesson3 = await prisma.lesson.create({
-    data: {
-      moduleId: module1.id,
-      title: 'Knowledge Check: Monorepo Basics',
-      type: 'QUIZ',
-      order: 3,
-      isPublished: true,
-    },
-  });
-
-  await prisma.quiz.create({
-    data: {
-      lessonId: lesson3.id,
+  const lessonDefs: Array<{ order: number; title: string; type: LessonType; content?: string }> = [
+    { order: 1, title: 'Welcome', type: 'TEXT', content: '### Welcome\nThis is the first lesson.' },
+    { order: 2, title: 'Knowledge check', type: 'QUIZ' },
+    { order: 3, title: 'Assignment', type: 'ASSIGNMENT' },
+  ];
+  const lessons = [];
+  for (const def of lessonDefs) {
+    let lesson = await prisma.lesson.findFirst({ where: { moduleId: mod.id, order: def.order } });
+    lesson ??= await prisma.lesson.create({ data: { moduleId: mod.id, isPublished: true, ...def } });
+    lessons.push(lesson);
+  }
+  await prisma.quiz.upsert({
+    where: { lessonId: lessons[1].id },
+    update: {},
+    create: {
+      lessonId: lessons[1].id,
       passingScore: 70,
       questions: JSON.stringify([
-        {
-          id: 'q1',
-          question: 'What command runs dev servers across all monorepo apps in GurukulX?',
-          options: ['npm run dev', 'npm start', 'turbo build', 'next start'],
-          correctAnswer: 'npm run dev',
-          points: 50,
-        },
-        {
-          id: 'q2',
-          question: 'Which ORM is used for the centralized data layer in GurukulX?',
-          options: ['Prisma', 'TypeORM', 'Mongoose', 'Drizzle'],
-          correctAnswer: 'Prisma',
-          points: 50,
-        },
+        { id: 'q1', question: 'Which database backs GurukulX?', options: ['PostgreSQL', 'SQLite'], correctAnswer: 'PostgreSQL', points: 100 },
       ]),
     },
   });
-
-  const lesson4 = await prisma.lesson.create({
-    data: {
-      moduleId: module1.id,
-      title: 'Assignment: Build a Custom Layout Component',
-      type: 'ASSIGNMENT',
-      order: 4,
-      isPublished: true,
-    },
+  await prisma.assignment.upsert({
+    where: { lessonId: lessons[2].id },
+    update: {},
+    create: { lessonId: lessons[2].id, prompt: 'Describe what you learned in one paragraph.' },
   });
 
-  await prisma.assignment.create({
-    data: {
-      lessonId: lesson4.id,
-      prompt: 'Create a responsive sidebar component using Tailwind CSS and Radix UI primitives. Submit your repository link or code snippet.',
-      dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    },
+  // Enrollment + progress + certificate
+  await prisma.enrollment.upsert({
+    where: { userId_courseId: { userId: student.id, courseId: main.id } },
+    update: {},
+    create: { userId: student.id, courseId: main.id, progress: 33 },
+  });
+  await prisma.progress.upsert({
+    where: { userId_lessonId: { userId: student.id, lessonId: lessons[0].id } },
+    update: {},
+    create: { userId: student.id, lessonId: lessons[0].id, completed: true, completedAt: new Date() },
+  });
+  await prisma.certificate.upsert({
+    where: { certificateNumber: `CERT-${opts.salt}-001` },
+    update: {},
+    create: { workspaceId: workspace.id, userId: student.id, courseId: main.id, certificateNumber: `CERT-${opts.salt}-001` },
+  });
+  await prisma.courseCompletionRecord.upsert({
+    where: { courseId_userId_cycleNumber: { courseId: courses[1].id, userId: student.id, cycleNumber: 1 } },
+    update: {},
+    create: { courseId: courses[1].id, userId: student.id, status: 'in_progress' },
   });
 
-  // 7. Enroll Student in Course 1 and Course Compliance
-  await prisma.enrollment.createMany({
-    data: [
-      { courseId: course1.id, userId: studentUser.id, progress: 100, completedAt: new Date() },
-      { courseId: courseCompliance.id, userId: studentUser.id, progress: 100, completedAt: new Date() },
-    ],
+  // Program, forum, media, widget
+  let program = await prisma.program.findFirst({ where: { workspaceId: workspace.id, title: `${name} Track` } });
+  program ??= await prisma.program.create({
+    data: { workspaceId: workspace.id, title: `${name} Track`, published: true },
   });
-
-  // 8. Progress tracking
-  await prisma.progress.createMany({
-    data: [
-      { userId: studentUser.id, lessonId: lesson1.id, completed: true, completedAt: new Date() },
-      { userId: studentUser.id, lessonId: lesson2.id, completed: true, completedAt: new Date() },
-      { userId: studentUser.id, lessonId: lesson3.id, completed: true, completedAt: new Date() },
-      { userId: studentUser.id, lessonId: lesson4.id, completed: true, completedAt: new Date() },
-    ],
-  });
-
-  // 9. Create Certificate for Student
-  await prisma.certificate.create({
-    data: {
+  for (const [i, c] of courses.entries()) {
+    await prisma.programCourse.upsert({
+      where: { programId_courseId: { programId: program.id, courseId: c.id } },
+      update: {},
+      create: { programId: program.id, courseId: c.id, order: i + 1 },
+    });
+  }
+  let forum = await prisma.forum.findFirst({ where: { workspaceId: workspace.id, title: 'General' } });
+  forum ??= await prisma.forum.create({ data: { workspaceId: workspace.id, title: 'General', description: 'Ask anything.' } });
+  if (!(await prisma.forumPost.findFirst({ where: { forumId: forum.id } }))) {
+    await prisma.forumPost.create({ data: { forumId: forum.id, userId: student.id, content: `Hello from ${name}!` } });
+  }
+  await prisma.media.upsert({
+    where: { storageKey: `seed/${slug}/syllabus.pdf` },
+    update: {},
+    create: {
       workspaceId: workspace.id,
-      userId: studentUser.id,
-      courseId: course1.id,
-      certificateNumber: 'CERT-GKX-2026-001',
-      issuedAt: new Date(),
+      storageKey: `seed/${slug}/syllabus.pdf`,
+      filename: 'syllabus.pdf',
+      mimeType: 'application/pdf',
+      size: 180000,
+      status: 'READY',
+      uploadedById: instructor.id,
     },
   });
+  if (!(await prisma.widget.findFirst({ where: { workspaceId: workspace.id, name: 'Featured courses' } }))) {
+    const widget = await prisma.widget.create({ data: { workspaceId: workspace.id, name: 'Featured courses' } });
+    await prisma.widgetCourse.create({ data: { widgetId: widget.id, courseId: main.id, order: 1 } });
+  }
 
-  // 10. Compliance Record
-  await prisma.courseCompletionRecord.create({
-    data: {
-      userId: studentUser.id,
-      courseId: courseCompliance.id,
-      completedAt: new Date(),
-      validUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
-      cycleNumber: 1,
-      status: 'compliant',
-    },
-  });
-
-  // 11. Create Multi-Course Program
-  const program = await prisma.program.create({
-    data: {
-      workspaceId: workspace.id,
-      title: 'Fullstack Software Engineering Master Track',
-      description: 'Comprehensive pathway covering frontend Next.js 16 architecture and enterprise NestJS backend microservices.',
-      published: true,
-    },
-  });
-
-  await prisma.programCourse.createMany({
-    data: [
-      { programId: program.id, courseId: course1.id, order: 1 },
-      { programId: program.id, courseId: course2.id, order: 2 },
-    ],
-  });
-
-  // 12. Create Discussion Forum & Post
-  const forum = await prisma.forum.create({
-    data: {
-      workspaceId: workspace.id,
-      title: 'General Student Discussions',
-      description: 'Ask questions, share project showcases, and collaborate with fellow learners.',
-    },
-  });
-
-  await prisma.forumPost.create({
-    data: {
-      forumId: forum.id,
-      userId: studentUser.id,
-      content: 'Welcome everyone to GurukulX Academy! Looking forward to learning Next.js 16 and NestJS 11.',
-    },
-  });
-
-  // 13. Create Sample Media Assets
-  await prisma.media.createMany({
-    data: [
-      {
-        workspaceId: workspace.id,
-        filename: 'nextjs-architecture-diagram.png',
-        url: 'https://images.unsplash.com/photo-1555066931-4365d14bab8c?w=1200',
-        mimeType: 'image/png',
-        size: 2450000,
-      },
-      {
-        workspaceId: workspace.id,
-        filename: 'turborepo-deep-dive.mp4',
-        url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-        mimeType: 'video/mp4',
-        size: 145000000,
-      },
-      {
-        workspaceId: workspace.id,
-        filename: 'course-syllabus-2026.pdf',
-        url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf',
-        mimeType: 'application/pdf',
-        size: 180000,
-      },
-    ],
-  });
-
-  // 14. Create Sample API Key
-  await prisma.apiKey.create({
-    data: {
-      workspaceId: workspace.id,
-      name: 'Default Production Secret Key',
-      key: 'gk_live_9f82d10a4b7e5c3a2f81e6490dcb1234',
-      lastUsedAt: new Date(),
-    },
-  });
-
-  // 15. Create Widgets
-  const widget = await prisma.widget.create({
-    data: {
-      workspaceId: workspace.id,
-      name: 'Featured Courses Carousel',
-      theme: 'dark',
-      layout: 'grid',
-      primaryColor: '#2563eb',
-    },
-  });
-
-  await prisma.widgetCourse.createMany({
-    data: [
-      { widgetId: widget.id, courseId: course1.id, order: 1 },
-      { widgetId: widget.id, courseId: course2.id, order: 2 },
-    ],
-  });
-
-  // 16. Create Initial Analytics Rollups
-  const now = new Date();
-  for (let i = 29; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    const dateStr = d.toISOString().split('T')[0];
-
-    const landingViews = Math.floor(45 + Math.random() * 50);
-    const courseViews = Math.floor(25 + Math.random() * 30);
-    const uniqueVisitors = Math.floor(35 + Math.random() * 25);
-    const enrollments = Math.floor(2 + Math.random() * 6);
-    const completions = Math.floor(1 + Math.random() * 3);
-
-    await prisma.analyticsOrgDaily.create({
-      data: {
-        workspaceId: workspace.id,
-        date: dateStr,
-        landingViews,
-        coursePageViews: courseViews,
-        uniqueVisitors,
-        enrollments,
-        completions,
+  // Deterministic 14-day analytics rollups
+  for (let i = 13; i >= 0; i--) {
+    const date = ymd(daysAgo(i));
+    const base = (i % 5) + 1;
+    await prisma.analyticsOrgDaily.upsert({
+      where: { workspaceId_date: { workspaceId: workspace.id, date } },
+      update: {},
+      create: {
+        workspaceId: workspace.id, date,
+        landingViews: 40 + base * 3, coursePageViews: 20 + base * 2, uniqueVisitors: 30 + base, enrollments: base, completions: base > 3 ? 1 : 0,
       },
     });
-
-    await prisma.analyticsPageEvent.create({
-      data: {
-        workspaceId: workspace.id,
-        eventType: 'page_view',
-        country: ['United States', 'India', 'Germany', 'United Kingdom'][i % 4],
-        createdAt: d,
-      },
+    await prisma.analyticsCourseDaily.upsert({
+      where: { courseId_date: { courseId: main.id, date } },
+      update: {},
+      create: { workspaceId: workspace.id, courseId: main.id, date, views: 10 + base, enrollments: base, completions: base > 3 ? 1 : 0 },
+    });
+    await prisma.analyticsCountryDaily.upsert({
+      where: { workspaceId_date_country: { workspaceId: workspace.id, date, country: 'IN' } },
+      update: {},
+      create: { workspaceId: workspace.id, date, country: 'IN', views: 15 + base, enrollments: base },
     });
   }
 
-  // 17. Notifications
-  await prisma.notification.createMany({
-    data: [
-      {
-        workspaceId: workspace.id,
-        type: 'COURSE_PUBLISHED',
-        title: 'Course Published',
-        message: `"${course1.title}" is live and open for enrollment.`,
-        link: `/courses/${course1.id}`,
-        actorName: 'Sarah Connor',
-        read: false,
-      },
-      {
-        workspaceId: workspace.id,
-        type: 'ENROLLMENT',
-        title: 'New Student Enrollment',
-        message: 'Kiran Teja enrolled in Next.js 16 & React 19 Mastery.',
-        link: '/audience',
-        actorName: 'Kiran Teja',
-        actorEmail: 'student@gurukulx.dev',
-        read: false,
-      },
-      {
-        workspaceId: workspace.id,
-        type: 'SYSTEM',
-        title: 'GurukulX System Ready',
-        message: 'All workspace services, database tables, and API endpoints are initialized.',
-        link: '/dashboard',
-        read: true,
-      },
-    ],
-  });
+  // Optional demo API key (value provided by the operator, only its hash is stored)
+  const rawKey = process.env.SEED_API_KEY;
+  if (rawKey && slug === 'gurukulx') {
+    if (!rawKey.startsWith('gk_live_') || rawKey.length < 24) throw new Error('SEED_API_KEY must start with gk_live_ and be >= 24 chars');
+    const keyPrefix = rawKey.slice(0, 16);
+    await prisma.apiKey.upsert({
+      where: { keyPrefix },
+      update: {},
+      create: { workspaceId: workspace.id, name: 'Seeded demo key', keyPrefix, keyHash: sha256(rawKey), scopes: [] },
+    });
+  }
+  return workspace;
+}
 
-  console.log('✅ GurukulX Database seeding complete!');
-  console.log(`- Workspace ID: ${workspace.id}`);
-  console.log(`- Admin ID: ${adminUser.id} (${adminUser.email})`);
-  console.log(`- Instructor ID: ${instructorUser.id} (${instructorUser.email})`);
-  console.log(`- Student ID: ${studentUser.id} (${studentUser.email})`);
+async function main() {
+  const passwordHash = await bcrypt.hash(password, 12);
+  const admin = await upsertUser('admin@gurukulx.dev', 'GurukulX Admin', passwordHash);
+  const instructor = await upsertUser('instructor@gurukulx.dev', 'Sarah Instructor', passwordHash);
+  const student = await upsertUser('student@gurukulx.dev', 'Kiran Student', passwordHash);
+  const admin2 = await upsertUser('admin@globex.dev', 'Globex Admin', passwordHash);
+  const instructor2 = await upsertUser('instructor@globex.dev', 'Globex Instructor', passwordHash);
+  const student2 = await upsertUser('student@globex.dev', 'Globex Student', passwordHash);
+
+  const a = await seedWorkspace({
+    slug: 'gurukulx', name: 'GurukulX Academy', admin, instructor, student, salt: 'GKX',
+    courseTitles: ['Fullstack Foundations', 'Security & Compliance 2026'],
+  });
+  const b = await seedWorkspace({
+    slug: 'globex', name: 'Globex Learning', admin: admin2, instructor: instructor2, student: student2, salt: 'GLX',
+    courseTitles: ['Globex Onboarding', 'Globex Safety Training'],
+  });
+  // One user in both tenants (exercises workspace switching): student@gurukulx.dev is a STUDENT of Globex too.
+  await upsertMember(student.id, b.id, 'STUDENT');
+
+  console.log(`Seeded workspaces: ${a.slug}, ${b.slug}. Demo users: admin|instructor|student @gurukulx.dev / @globex.dev`);
 }
 
 main()
   .catch((e) => {
-    console.error('❌ Seeding failed:', e);
-    process.exit(1);
+    console.error(e);
+    process.exitCode = 1;
   })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+  .finally(() => prisma.$disconnect());
