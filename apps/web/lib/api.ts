@@ -1,154 +1,247 @@
-import axios from 'axios';
+import { apiClient } from './http';
+import type {
+  ApiKeyCreated,
+  ApiKeyRecord,
+  AudienceMember,
+  Course,
+  Forum,
+  Invite,
+  InviteResult,
+  Lesson,
+  MediaItem,
+  Module,
+  Page,
+  Program,
+  Tag,
+  TagGroup,
+  Widget,
+} from './api-types';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3005';
+export { apiClient };
+export { API_URL } from './config';
+export type * from './api-types';
 
-export const apiClient = axios.create({
-  baseURL: API_URL,
-  headers: {
-    'Content-Type': 'application/json',
-    // Temporarily hardcode workspace and user for development until Auth is fully integrated
-    'x-workspace-id': 'dev-workspace-123',
-    'x-user-id': 'dev-user-123',
-  },
-});
+type Json = Record<string, unknown>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const data = <T = any>(p: Promise<{ data: T }>): Promise<T> => p.then((r) => r.data);
 
+/** List endpoints may answer with a bare array or `{ items, total, page, pageSize }`. */
+export function toItems<T>(res: T[] | Page<T> | null | undefined): T[] {
+  if (!res) return [];
+  return Array.isArray(res) ? res : (res.items ?? []);
+}
+
+const qs = (params: Record<string, string | number | boolean | undefined | null>) => {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') sp.set(k, String(v));
+  }
+  const s = sp.toString();
+  return s ? `?${s}` : '';
+};
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
 export const api = {
   courses: {
-    getAll: () => apiClient.get('/courses').then((res) => res.data),
-    getOne: (id: string) => apiClient.get(`/courses/${id}`).then((res) => res.data),
-    create: (data: { title: string, description?: string }) => apiClient.post('/courses', data).then((res) => res.data),
-    update: (id: string, data: any) => apiClient.patch(`/courses/${id}`, data).then((res) => res.data),
-    delete: (id: string) => apiClient.delete(`/courses/${id}`).then((res) => res.data),
+    getAll: () => data<Course[] | Page<Course>>(apiClient.get('/courses')),
+    getOne: (id: string) => data<Course>(apiClient.get(`/courses/${id}`)),
+    create: (body: { title: string; description?: string; type?: string }) =>
+      data<Course>(apiClient.post('/courses', body)),
+    update: (id: string, body: Json) => data<Course>(apiClient.patch(`/courses/${id}`, body)),
+    delete: (id: string) => data(apiClient.delete(`/courses/${id}`)),
+    setPublished: (id: string, published: boolean) =>
+      data<Course>(apiClient.post(`/courses/${id}/${published ? 'publish' : 'unpublish'}`)),
+    /** Learner: enroll the signed-in user (idempotent). */
+    enroll: (id: string) => data<any>(apiClient.post(`/courses/${id}/enroll`)),
+    /** Staff: enrolled learners of a course with progress (`user{id,name,email}`). */
+    getPeople: (id: string) => data<Page<any>>(apiClient.get(`/enrollments/courses/${id}/roster?pageSize=100`)),
   },
   modules: {
-    create: (courseId: string, data: { title: string }) => apiClient.post(`/courses/${courseId}/modules`, data).then((res) => res.data),
-    getAll: (courseId: string) => apiClient.get(`/courses/${courseId}/modules`).then((res) => res.data),
-    update: (courseId: string, moduleId: string, data: any) => apiClient.patch(`/courses/${courseId}/modules/${moduleId}`, data).then((res) => res.data),
-    reorder: (courseId: string, moduleId: string, order: number) => apiClient.patch(`/courses/${courseId}/modules/${moduleId}/reorder`, { order }).then((res) => res.data),
-    delete: (courseId: string, moduleId: string) => apiClient.delete(`/courses/${courseId}/modules/${moduleId}`).then((res) => res.data),
+    create: (courseId: string, body: { title: string }) =>
+      data<Module>(apiClient.post(`/courses/${courseId}/modules`, body)),
+    getAll: (courseId: string) => data<Module[]>(apiClient.get(`/courses/${courseId}/modules`)),
+    update: (courseId: string, moduleId: string, body: Json) =>
+      data<Module>(apiClient.patch(`/courses/${courseId}/modules/${moduleId}`, body)),
+    reorder: (courseId: string, moduleId: string, order: number) =>
+      data(apiClient.patch(`/courses/${courseId}/modules/${moduleId}/reorder`, { order })),
+    /** Bulk reorder: every module id of the course, in the new order. */
+    reorderAll: (courseId: string, moduleIds: string[]) =>
+      data<Module[]>(apiClient.put(`/courses/${courseId}/modules/reorder`, { moduleIds })),
+    delete: (courseId: string, moduleId: string) =>
+      data(apiClient.delete(`/courses/${courseId}/modules/${moduleId}`)),
   },
   lessons: {
-    create: (moduleId: string, data: { title: string, type?: 'VIDEO' | 'TEXT' | 'QUIZ' }) => apiClient.post(`/modules/${moduleId}/lessons`, data).then((res) => res.data),
-    getAll: (moduleId: string) => apiClient.get(`/modules/${moduleId}/lessons`).then((res) => res.data),
-    update: (moduleId: string, lessonId: string, data: any) => apiClient.patch(`/modules/${moduleId}/lessons/${lessonId}`, data).then((res) => res.data),
-    delete: (moduleId: string, lessonId: string) => apiClient.delete(`/modules/${moduleId}/lessons/${lessonId}`).then((res) => res.data),
+    create: (moduleId: string, body: { title: string; type?: string; content?: string; videoUrl?: string }) =>
+      data<Lesson>(apiClient.post(`/modules/${moduleId}/lessons`, body)),
+    getAll: (moduleId: string) => data<Lesson[]>(apiClient.get(`/modules/${moduleId}/lessons`)),
+    getOne: (moduleId: string, lessonId: string) =>
+      data<Lesson>(apiClient.get(`/modules/${moduleId}/lessons/${lessonId}`)),
+    update: (moduleId: string, lessonId: string, body: Json) =>
+      data<Lesson>(apiClient.patch(`/modules/${moduleId}/lessons/${lessonId}`, body)),
+    /** Bulk reorder: every lesson id of the module in the new order. */
+    reorderAll: (moduleId: string, lessonIds: string[]) =>
+      data<Lesson[]>(apiClient.put(`/modules/${moduleId}/lessons/reorder`, { lessonIds })),
+    delete: (moduleId: string, lessonId: string) =>
+      data(apiClient.delete(`/modules/${moduleId}/lessons/${lessonId}`)),
+    saveQuiz: (moduleId: string, lessonId: string, quiz: { questions: unknown[]; passingScore: number }) =>
+      data<any>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/quiz`, quiz)),
+    saveAssignment: (moduleId: string, lessonId: string, body: { prompt: string; dueDate?: string }) =>
+      data<any>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/assignment`, body)),
   },
   forums: {
-    getAll: () => apiClient.get('/forums').then((res) => res.data),
-    getOne: (id: string) => apiClient.get(`/forums/${id}`).then((res) => res.data),
-    create: (data: { title: string, description?: string }) => apiClient.post('/forums', data).then((res) => res.data),
-    createPost: (forumId: string, content: string) => apiClient.post(`/forums/${forumId}/posts`, { content }).then((res) => res.data),
-    deletePost: (id: string) => apiClient.delete(`/forums/posts/${id}`).then((res) => res.data),
+    getAll: () => data<Forum[] | Page<Forum>>(apiClient.get('/forums')),
+    getOne: (id: string, page = 1, pageSize = 50) =>
+      data<Forum & { postsTotal?: number }>(apiClient.get(`/forums/${id}${qs({ page, pageSize })}`)),
+    create: (body: { title: string; description?: string }) => data<Forum>(apiClient.post('/forums', body)),
+    delete: (id: string) => data(apiClient.delete(`/forums/${id}`)),
+    createPost: (forumId: string, content: string, parentId?: string) =>
+      data(apiClient.post(`/forums/${forumId}/posts`, { content, ...(parentId ? { parentId } : {}) })),
+    deletePost: (id: string) => data(apiClient.delete(`/forums/posts/${id}`)),
   },
   programs: {
-    getAll: () => apiClient.get('/programs').then((res) => res.data),
-    getOne: (id: string) => apiClient.get(`/programs/${id}`).then((res) => res.data),
-    create: (data: { title: string, description?: string }) => apiClient.post('/programs', data).then((res) => res.data),
-    update: (id: string, data: any) => apiClient.patch(`/programs/${id}`, data).then((res) => res.data),
-    delete: (id: string) => apiClient.delete(`/programs/${id}`).then((res) => res.data),
+    getAll: () => data<Program[] | Page<Program>>(apiClient.get('/programs')),
+    getOne: (id: string) => data<Program>(apiClient.get(`/programs/${id}`)),
+    create: (body: { title: string; description?: string; published?: boolean; courseIds?: string[] }) =>
+      data<Program>(apiClient.post('/programs', body)),
+    update: (id: string, body: Json) => data<Program>(apiClient.patch(`/programs/${id}`, body)),
+    delete: (id: string) => data(apiClient.delete(`/programs/${id}`)),
   },
   analytics: {
-    getLandingStats: (days: number = 30) => apiClient.get(`/analytics/landing-stats?days=${days}`).then((res) => res.data),
-    getCourseFunnel: (days: number = 30, courseId?: string) =>
-      apiClient.get(`/analytics/course-funnel?days=${days}${courseId ? `&courseId=${courseId}` : ''}`).then((res) => res.data),
-    getCountryBreakdown: (days: number = 30) => apiClient.get(`/analytics/country-breakdown?days=${days}`).then((res) => res.data),
-    getTopCourses: (days: number = 30) => apiClient.get(`/analytics/top-courses?days=${days}`).then((res) => res.data),
-    getPopularTypes: (days: number = 30) => apiClient.get(`/analytics/popular-types?days=${days}`).then((res) => res.data),
-    track: (events: Array<{ eventType: string; courseId?: string; country?: string }>) =>
-      apiClient.post('/analytics/track', { events }).then((res) => res.data),
+    getLandingStats: (days = 30) => data<any>(apiClient.get(`/analytics/landing-stats${qs({ days })}`)),
+    getCourseFunnel: (days = 30, courseId?: string) =>
+      data<any>(apiClient.get(`/analytics/course-funnel${qs({ days, courseId })}`)),
+    getCountryBreakdown: (days = 30) => data<any>(apiClient.get(`/analytics/country-breakdown${qs({ days })}`)),
+    getTopCourses: (days = 30) => data<any>(apiClient.get(`/analytics/top-courses${qs({ days })}`)),
+    getPopularTypes: (days = 30) => data<any>(apiClient.get(`/analytics/popular-types${qs({ days })}`)),
+    track: (workspaceSlug: string, events: Array<{ eventType: string; courseId?: string }>) =>
+      data(apiClient.post('/analytics/track', { workspaceSlug, events })),
   },
   compliance: {
-    getOverview: () => apiClient.get('/compliance/overview').then((res) => res.data),
-    getCourses: () => apiClient.get('/compliance/courses').then((res) => res.data),
-    getLearners: (courseId?: string) =>
-      apiClient.get(`/compliance/learners${courseId ? `?courseId=${courseId}` : ''}`).then((res) => res.data),
-    createCourse: (data: { title: string; description?: string; validityMonths?: number; gracePeriodDays?: number }) =>
-      apiClient.post('/compliance/create-course', data).then((res) => res.data),
-    waive: (courseId: string, userId: string) =>
-      apiClient.post('/compliance/waive', { courseId, userId }).then((res) => res.data),
-    reset: (courseId: string, userId: string) =>
-      apiClient.post('/compliance/reset', { courseId, userId }).then((res) => res.data),
+    getOverview: () => data<any>(apiClient.get('/compliance/overview')),
+    getCourses: () => data<any>(apiClient.get('/compliance/courses')),
+    getLearners: (courseId?: string) => data<any>(apiClient.get(`/compliance/learners${qs({ courseId })}`)),
+    createCourse: (body: { title: string; description?: string; validityMonths?: number; gracePeriodDays?: number }) =>
+      data<any>(apiClient.post('/compliance/create-course', body)),
+    waive: (courseId: string, userId: string) => data(apiClient.post('/compliance/waive', { courseId, userId })),
+    reset: (courseId: string, userId: string) => data(apiClient.post('/compliance/reset', { courseId, userId })),
   },
   dash: {
-    getStats: (workspaceId?: string) =>
-      apiClient.get(`/dash/stats${workspaceId ? `?workspaceId=${workspaceId}` : ''}`).then((res) => res.data),
-    getRecentCertifications: (workspaceId?: string) =>
-      apiClient.get(`/dash/recent-certifications${workspaceId ? `?workspaceId=${workspaceId}` : ''}`).then((res) => res.data),
-    getLoginActivity: (workspaceId?: string) =>
-      apiClient.get(`/dash/login-activity${workspaceId ? `?workspaceId=${workspaceId}` : ''}`).then((res) => res.data),
+    getStats: () => data<any>(apiClient.get('/dash/stats')),
+    getRecentCertifications: () => data<any>(apiClient.get('/dash/recent-certifications')),
+    getLoginActivity: () => data<any>(apiClient.get('/dash/login-activity')),
   },
   audience: {
     getMembers: (search?: string, role?: string) =>
-      apiClient.get(`/audience/members${search || role ? `?${new URLSearchParams({ ...(search ? { search } : {}), ...(role ? { role } : {}) }).toString()}` : ''}`).then((res) => res.data),
+      data<Page<AudienceMember>>(apiClient.get(`/audience/members${qs({ search, role, pageSize: 100 })}`)),
     inviteMember: (email: string, role: string) =>
-      apiClient.post('/audience/invite', { email, role }).then((res) => res.data),
-    getPendingInvites: () =>
-      apiClient.get('/audience/invites').then((res) => res.data),
-    revokeInvite: (id: string) =>
-      apiClient.delete(`/audience/invites/${id}`).then((res) => res.data),
-    removeMember: (userId: string) =>
-      apiClient.delete(`/audience/members/${userId}`).then((res) => res.data),
+      data<InviteResult>(apiClient.post('/audience/invite', { email, role })),
+    resendInvite: (id: string) => data<InviteResult>(apiClient.post(`/audience/invites/${id}/resend`)),
+    getPendingInvites: () => data<Page<Invite>>(apiClient.get('/audience/invites?pageSize=100')),
+    revokeInvite: (id: string) => data(apiClient.delete(`/audience/invites/${id}`)),
+    removeMember: (userId: string) => data(apiClient.delete(`/audience/members/${userId}`)),
     updateMemberRole: (userId: string, role: string) =>
-      apiClient.patch(`/audience/members/${userId}/role`, { role }).then((res) => res.data),
+      data(apiClient.patch(`/audience/members/${userId}/role`, { role })),
     resetStudentProgress: (courseId: string, userId: string) =>
-      apiClient.post('/audience/reset-progress', { courseId, userId }).then((res) => res.data),
+      data(apiClient.post('/audience/reset-progress', { courseId, userId })),
   },
   tags: {
-    getGroups: () => apiClient.get('/tags/groups').then((res) => res.data),
-    createGroup: (data: { name: string; description?: string; selectionMode?: string }) =>
-      apiClient.post('/tags/groups', data).then((res) => res.data),
-    updateGroup: (id: string, data: { name?: string; description?: string; selectionMode?: string }) =>
-      apiClient.put(`/tags/groups/${id}`, data).then((res) => res.data),
-    deleteGroup: (id: string) => apiClient.delete(`/tags/groups/${id}`).then((res) => res.data),
-    getTags: (groupId?: string) =>
-      apiClient.get(`/tags${groupId ? `?groupId=${groupId}` : ''}`).then((res) => res.data),
-    createTag: (data: { name: string; color?: string; description?: string; groupId?: string }) =>
-      apiClient.post('/tags', data).then((res) => res.data),
-    updateTag: (id: string, data: { name?: string; color?: string; description?: string; groupId?: string }) =>
-      apiClient.put(`/tags/${id}`, data).then((res) => res.data),
-    deleteTag: (id: string) => apiClient.delete(`/tags/${id}`).then((res) => res.data),
-    assignTag: (courseId: string, tagId: string) =>
-      apiClient.post(`/tags/courses/${courseId}/tags/${tagId}`).then((res) => res.data),
-    removeTag: (courseId: string, tagId: string) =>
-      apiClient.delete(`/tags/courses/${courseId}/tags/${tagId}`).then((res) => res.data),
+    getGroups: () => data<TagGroup[] | Page<TagGroup>>(apiClient.get('/tags/groups')),
+    createGroup: (body: { name: string; description?: string; selectionMode?: string }) =>
+      data<TagGroup>(apiClient.post('/tags/groups', body)),
+    updateGroup: (id: string, body: { name?: string; description?: string; selectionMode?: string }) =>
+      data<TagGroup>(apiClient.put(`/tags/groups/${id}`, body)),
+    deleteGroup: (id: string) => data(apiClient.delete(`/tags/groups/${id}`)),
+    getTags: (groupId?: string) => data<Tag[] | Page<Tag>>(apiClient.get(`/tags${qs({ groupId })}`)),
+    createTag: (body: { name: string; color?: string; description?: string; groupId?: string }) =>
+      data<Tag>(apiClient.post('/tags', body)),
+    updateTag: (id: string, body: { name?: string; color?: string; description?: string; groupId?: string }) =>
+      data<Tag>(apiClient.put(`/tags/${id}`, body)),
+    deleteTag: (id: string) => data(apiClient.delete(`/tags/${id}`)),
+    assignTag: (courseId: string, tagId: string) => data(apiClient.post(`/tags/courses/${courseId}/tags/${tagId}`)),
+    removeTag: (courseId: string, tagId: string) => data(apiClient.delete(`/tags/courses/${courseId}/tags/${tagId}`)),
   },
   media: {
-    getStorage: () => apiClient.get('/media/storage').then((res) => res.data),
-    findAll: (type?: string) => apiClient.get(`/media${type ? `?type=${type}` : ''}`).then((res) => res.data),
-    create: (data: { filename: string; url: string; mimeType: string; size: number }) =>
-      apiClient.post('/media', data).then((res) => res.data),
-    delete: (id: string) => apiClient.delete(`/media/${id}`).then((res) => res.data),
+    getStorage: () => data<any>(apiClient.get('/media/storage')),
+    findAll: (type?: string, page = 1, pageSize = 24) =>
+      data<Page<MediaItem>>(apiClient.get(`/media${qs({ type, page, pageSize })}`)),
+    /** Multipart upload with progress (0-100). */
+    upload: (file: File, onProgress?: (pct: number) => void) => {
+      const form = new FormData();
+      form.append('file', file);
+      return data<MediaItem>(
+        apiClient.post('/media/upload', form, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          onUploadProgress: (e) => {
+            if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100));
+          },
+        }),
+      );
+    },
+    /** Fresh signed URL (`downloadUrl`, ~5 min) for preview/download. */
+    getOne: (id: string) => data<MediaItem & { downloadUrl?: string }>(apiClient.get(`/media/${id}`)),
+    delete: (id: string) => data(apiClient.delete(`/media/${id}`)),
   },
   widgets: {
-    findAll: () => apiClient.get('/widgets').then((res) => res.data),
-    findOne: (id: string) => apiClient.get(`/widgets/${id}`).then((res) => res.data),
-    create: (data: { name: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] }) =>
-      apiClient.post('/widgets', data).then((res) => res.data),
-    update: (id: string, data: { name?: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] }) =>
-      apiClient.put(`/widgets/${id}`, data).then((res) => res.data),
-    delete: (id: string) => apiClient.delete(`/widgets/${id}`).then((res) => res.data),
-    getPublicEmbed: (id: string) => apiClient.get(`/widgets/embed/${id}`).then((res) => res.data),
+    findAll: () => data<Widget[] | Page<Widget>>(apiClient.get('/widgets')),
+    findOne: (id: string) => data<Widget>(apiClient.get(`/widgets/${id}`)),
+    create: (body: { name: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] }) =>
+      data<Widget>(apiClient.post('/widgets', body)),
+    update: (
+      id: string,
+      body: { name?: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] },
+    ) => data<Widget>(apiClient.put(`/widgets/${id}`, body)),
+    delete: (id: string) => data(apiClient.delete(`/widgets/${id}`)),
+    getPublicEmbed: (id: string) => data<any>(apiClient.get(`/widgets/embed/${id}`)),
   },
   stats: {
-    getAnalytics: () => apiClient.get('/stats/analytics').then((res) => res.data),
-    getCompliance: () => apiClient.get('/stats/compliance').then((res) => res.data),
+    getAnalytics: () => data<any>(apiClient.get('/stats/analytics')),
+    getCompliance: () => data<any>(apiClient.get('/stats/compliance')),
   },
   notifications: {
-    getAll: () => apiClient.get('/notifications').then((res) => res.data),
-    markOneRead: (id: string) => apiClient.patch(`/notifications/${id}/read`).then((res) => res.data),
-    markAllRead: () => apiClient.patch('/notifications/mark-all-read').then((res) => res.data),
-    deleteOne: (id: string) => apiClient.delete(`/notifications/${id}`).then((res) => res.data),
-    clearAll: () => apiClient.delete('/notifications/clear-all').then((res) => res.data),
+    getAll: () => data<any>(apiClient.get('/notifications')).then((r) => (Array.isArray(r) ? r : (r?.items ?? []))),
+    markOneRead: (id: string) => data(apiClient.patch(`/notifications/${id}/read`)),
+    markAllRead: () => data(apiClient.patch('/notifications/mark-all-read')),
+    deleteOne: (id: string) => data(apiClient.delete(`/notifications/${id}`)),
+    clearAll: () => data(apiClient.delete('/notifications/clear-all')),
   },
   workspaces: {
-    getSetupProgress: () => apiClient.get('/workspaces/setup-progress').then((res) => res.data),
-    getCurrent: () => apiClient.get('/workspaces/current').then((res) => res.data),
-    getOne: (id: string) => apiClient.get(`/workspaces/${id}`).then((res) => res.data),
-    update: (id: string, data: any) => apiClient.patch(`/workspaces/${id}`, data).then((res) => res.data),
+    /** Creates an additional workspace; the caller becomes its ADMIN. 409 when the slug is taken. */
+    create: (body: { name: string; slug?: string }) =>
+      data<{ id: string; name: string; slug: string; role: 'ADMIN' }>(apiClient.post('/workspaces', body)),
+    getSetupProgress: () => data<any>(apiClient.get('/workspaces/setup-progress')),
+    getCurrent: () => data<any>(apiClient.get('/workspaces/current')),
+    /** Back-compat alias: the id is ignored, the API always updates the caller's workspace. */
+    update: (_id: string, body: Json) => data<any>(apiClient.patch('/workspaces/current', body)),
+    updateCurrent: (body: Json) => data<any>(apiClient.patch('/workspaces/current', body)),
+    deleteCurrent: (confirmSlug: string) => data(apiClient.delete('/workspaces/current', { data: { confirmSlug } })),
   },
   apiKeys: {
-    getAll: () => apiClient.get('/api-keys').then((res) => res.data),
-    create: (name: string) => apiClient.post('/api-keys', { name }).then((res) => res.data),
-    delete: (id: string) => apiClient.delete(`/api-keys/${id}`).then((res) => res.data),
+    getAll: () => data<ApiKeyRecord[] | Page<ApiKeyRecord>>(apiClient.get('/api-keys')),
+    create: (body: { name: string; expiresInDays?: number; scopes?: string[] }) =>
+      data<ApiKeyCreated>(apiClient.post('/api-keys', body)),
+    delete: (id: string) => data(apiClient.delete(`/api-keys/${id}`)),
+  },
+  /** Learner-facing endpoints (any logged-in role). */
+  learner: {
+    catalog: (q?: string) => data<Page<any>>(apiClient.get(`/enrollments/catalog${qs({ q, pageSize: 100 })}`)),
+    myEnrollments: () => data<Page<any>>(apiClient.get('/enrollments/me?pageSize=100')),
+    myCourse: (courseId: string) => data<any>(apiClient.get(`/enrollments/me/${courseId}`)),
+    getLesson: (lessonId: string) => data<any>(apiClient.get(`/enrollments/lessons/${lessonId}`)),
+    completeLesson: (lessonId: string, completed = true) =>
+      data<any>(apiClient.post(`/enrollments/lessons/${lessonId}/complete`, { completed })),
+    submitQuiz: (lessonId: string, answers: Record<string, string | string[]>) =>
+      data<any>(apiClient.post(`/enrollments/lessons/${lessonId}/quiz/submit`, { answers })),
+    submitAssignment: (lessonId: string, content: string) =>
+      data<any>(apiClient.post(`/enrollments/lessons/${lessonId}/assignment/submit`, { content })),
+    myCertificates: () => data<Page<any>>(apiClient.get('/enrollments/certificates/me?pageSize=100')),
+  },
+  /** Unauthenticated public academy endpoints. */
+  public: {
+    getOrg: (slug: string) => data<any>(apiClient.get(`/public/workspaces/${slug}`)),
+    getCourses: (slug: string, q?: string) =>
+      data<Page<any>>(apiClient.get(`/public/workspaces/${slug}/courses${qs({ q, pageSize: 100 })}`)),
+    getCourse: (slug: string, idOrSlug: string) =>
+      data<any>(apiClient.get(`/public/workspaces/${slug}/courses/${idOrSlug}`)),
+    verifyCertificate: (number: string) => data<any>(apiClient.get(`/public/certificates/${number}`)),
   },
 };
