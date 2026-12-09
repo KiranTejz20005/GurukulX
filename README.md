@@ -1,543 +1,145 @@
-# GurukulX 🚀
+# GurukulX
 
-> **GurukulX** is a modern, enterprise-grade, multi-tenant Learning Management System (LMS) and Learning Platform engineered as a high-performance **Turborepo monorepo**. Built with **Next.js 16**, **React 19**, **NestJS 11**, **Prisma ORM**, and integrated with **Reticle Proof Layer** for automated agentic quality assurance.
+A multi-tenant learning management system (LMS) in a Turborepo monorepo: author courses, invite learners, track progress, and run communities, all scoped per workspace.
 
----
+## Contents
 
-## 📑 Table of Contents
+- [Features](#features)
+- [Repository layout](#repository-layout)
+- [Quick start (Docker)](#quick-start-docker)
+- [Local development](#local-development)
+- [Configuration](#configuration)
+- [Database](#database)
+- [Testing and CI](#testing-and-ci)
+- [Architecture and security](#architecture-and-security)
+- [Integrations and known limits](#integrations-and-known-limits)
+- [Production checklist](#production-checklist)
 
-- [Features](#-features)
-- [Monorepo Architecture](#-monorepo-architecture)
-- [Tech Stack](#-tech-stack)
-- [Directory Structure](#-directory-structure)
-- [Getting Started](#-getting-started)
-  - [Prerequisites](#prerequisites)
-  - [Installation](#installation)
-  - [Environment Setup](#environment-setup)
-  - [Database Initialization](#database-initialization)
-- [Development Commands](#-development-commands)
-- [Self-Deployment Guide](#-self-deployment-guide)
-  - [Architecture & Requirements](#architecture--requirements)
-  - [Production Environment Setup](#production-environment-setup)
-  - [Option 1: Docker & Docker Compose (Recommended)](#option-1-docker--docker-compose-recommended)
-  - [Option 2: Bare-Metal / VPS Deployment (PM2 + Nginx)](#option-2-bare-metal--vps-deployment-pm2--nginx)
-  - [Reverse Proxy & SSL Configuration](#reverse-proxy--ssl-configuration)
-  - [Cloud Storage Setup (Cloudflare R2 / AWS S3)](#cloud-storage-setup-cloudflare-r2--aws-s3)
-  - [Updating & Maintenance](#updating--maintenance)
-- [In-App Verification (Reticle)](#-in-app-verification-reticle)
-- [Database Schema & Data Model](#-database-schema--data-model)
-- [Contributing](#-contributing)
-- [License](#-license)
+## Features
 
----
+- **Workspaces and roles**: users join workspaces as `ADMIN`, `INSTRUCTOR` or `STUDENT`; membership is re-checked on every request.
+- **Authoring**: courses, modules, lessons, quizzes, programs and tags, with a visual page builder.
+- **Learning**: public catalog, enrollment, lesson player, quizzes, persisted progress, certificates.
+- **Community**: forums with replies, notifications, embeddable widgets.
+- **Audience**: email invitations, member management, password recovery by emailed link.
+- **Insights**: analytics, dashboard stats, compliance tracking.
+- **Platform**: hashed workspace API keys, S3-compatible media uploads with signed URLs and quotas.
 
-## ✨ Features
+## Repository layout
 
-### 🏢 Multi-Tenant Workspaces
+| Path | Stack / purpose |
+|---|---|
+| `apps/api` | NestJS 11, Prisma 5, PostgreSQL, JWT auth, nodemailer (SMTP), AWS SDK v3 (S3) |
+| `apps/web` | Next.js 16 (App Router), React 19, Tailwind, TanStack Query |
+| `packages/database` | Prisma schema, migrations, idempotent demo seed |
+| `packages/ui`, `types`, `eslint-config`, `typescript-config` | shared packages |
+| `e2e/` | Playwright scenarios against real services |
+| `docker/`, `Dockerfile`, `docker-compose*.yml` | container images and stacks |
 
-- **Custom Branding & Domains**: Workspace-level customization with custom domain routing and custom JSON branding themes.
-- **Role-Based Access Control (RBAC)**: Support for workspace roles (`ADMIN`, `INSTRUCTOR`, `STUDENT`) via `WorkspaceMember`.
-- **API Key & Integration Layer**: Generate and manage workspace API keys for external integrations.
+Requirements: Node 22, npm 11, Docker.
 
-### 📚 Course & Curriculum Management
-
-- **Hierarchical Course Builder**: Organize content cleanly into **Courses**, **Modules**, and **Lessons**.
-- **Interactive Drag & Drop**: Module and lesson ordering using `@hello-pangea/dnd`.
-- **Rich Lesson Types**: Support for Rich Text content, Cloudflare R2 video streaming, Quizzes, and Assignments.
-
-### ✍️ Assessment & Evaluation System
-
-- **Interactive Quizzes**: Auto-graded quizzes with configurable passing scores (`passingScore`) and attempt tracking.
-- **Assignment Submissions**: Submission portal for student assignments with instructor grading capabilities.
-- **Progress Tracking**: Real-time completion tracking per user per lesson (`Progress` model).
-
-### 👥 Community & Learning Pathways
-
-- **Discussion Forums**: Integrated Q&A and forum posts per workspace to drive student engagement.
-- **Learning Programs**: Group related courses into structured multi-course certification tracks.
-- **Media & Resource Library**: Centralized asset management for images, video attachments, and downloadable files.
-
----
-
-## 🏗 Monorepo Architecture
-
-GurukulX is structured as a Turborepo monorepo containing distinct applications and shared packages:
-
-```
-GurukulX/
-├── apps/
-│   ├── api/             # NestJS 11 Backend API Service
-│   └── web/             # Next.js 16 (App Router) Frontend Web Application
-└── packages/
-    ├── database/        # Prisma Schema, Client & DB Utilities
-    ├── ui/              # Shared UI Component Library & Design System
-    ├── types/           # Shared TypeScript Interfaces & Types
-    ├── eslint-config/   # Shared ESLint Configuration Rules
-    └── typescript-config/# Base TypeScript Configuration Files
-```
-
----
-
-## 🛠 Tech Stack
-
-### Frontend (`apps/web`)
-
-- **Framework**: Next.js 16 (App Router + Turbopack) & React 19
-- **Styling**: Tailwind CSS v3, PostCSS, Autoprefixer
-- **UI Primitives**: Radix UI (`@radix-ui/react-dialog`, `select`, `tooltip`, `collapsible`, etc.)
-- **Animations & Drag-and-Drop**: Framer Motion, `@hello-pangea/dnd`
-- **Icons**: Lucide React
-- **HTTP Client**: Axios
-
-### Backend (`apps/api`)
-
-- **Framework**: NestJS 11 (Express platform)
-- **Language**: TypeScript 5.7+
-- **Validation**: `class-validator` & `class-transformer`
-- **Reactive Extensions**: RxJS
-- **Testing**: Jest & Supertest
-
-### Database & Shared Packages (`packages/*`)
-
-- **ORM**: Prisma ORM 5.22
-- **Database Driver**: SQLite (Dev) / PostgreSQL compatible
-- **Monorepo Engine**: Turborepo v2.9+
-- **Verification Layer**: Reticle Proof Layer (`@reticlehq/react`, `@reticlehq/next`)
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-Ensure your system meets the following requirements:
-
-- **Node.js**: `>= 18.0.0` (v20+ recommended)
-- **Package Manager**: `npm >= 11.0.0` (or `pnpm` / `yarn`)
-
-### Installation
-
-Clone the repository and install all workspace dependencies:
-
-```bash
-git clone https://github.com/your-org/GurukulX.git
-cd GurukulX
-npm install
-```
-
-### Environment Setup
-
-Copy the example environment files for the workspace applications:
-
-```bash
-# Copy root env
-cp .env.example .env
-
-# Copy app env files
-cp apps/web/.env.example apps/web/.env
-cp apps/api/.env.example apps/api/.env
-```
-
-Configure your local environment variables in `apps/web/.env` and `apps/api/.env` as needed.
-
-### Database Initialization
-
-Generate the Prisma client and push the schema to your local database:
-
-```bash
-# Generate Prisma Client
-npm run --workspace=@repo/database build
-
-# Push database schema (SQLite dev.db)
-cd packages/database
-npx prisma db push
-```
-
----
-
-## 💻 Development Commands
-
-Start all frontend and backend services concurrently using Turborepo:
-
-```bash
-# Start all dev servers (Frontend at http://localhost:3000, Backend API watching)
-npm run dev
-```
-
-To run individual workspaces directly:
-
-```bash
-# Run only the Frontend web app
-npm run dev --workspace=web
-
-# Run only the Backend API app
-npm run dev --workspace=api
-```
-
-### Additional Scripts
-
-| Command               | Description                                                 |
-| :-------------------- | :---------------------------------------------------------- |
-| `npm run dev`         | Runs dev servers for all apps in parallel (`turbo run dev`) |
-| `npm run build`       | Builds all packages and applications for production         |
-| `npm run lint`        | Runs ESLint across all packages and apps                    |
-| `npm run check-types` | Executes TypeScript type checking (`tsc --noEmit`)          |
-| `npm run format`      | Formats all TS, TSX, and Markdown files using Prettier      |
-
----
-
-## 🌐 Self-Deployment Guide
-
-This guide details how to self-host and deploy **GurukulX** in production environments, either using **Docker & Docker Compose** (recommended) or directly on a **Linux VPS / Bare-Metal** with **PM2** and **Nginx**.
-
-### Architecture & Requirements
-
-| Service          | Technology                   | Port              | Role                                         |
-| :--------------- | :--------------------------- | :---------------- | :------------------------------------------- |
-| **Web Frontend** | Next.js 16 (App Router)      | `3000`            | UI, Student/Admin Dashboards, Public Portals |
-| **API Backend**  | NestJS 11                    | `3005`            | REST API, Business Logic, Auth, File Uploads |
-| **Database**     | Prisma (SQLite / PostgreSQL) | Internal / `5432` | Data Layer & Persistence                     |
-
-#### Minimum Server Specifications
-
-- **CPU**: 2 vCPUs or higher
-- **RAM**: 4 GB RAM minimum (Next.js builds require adequate build-time memory)
-- **Disk**: 20 GB SSD storage
-- **OS**: Ubuntu 22.04 LTS / Debian 12 / Any modern Linux distribution with Docker support
-
----
-
-### Production Environment Setup
-
-Create your production environment configuration before launching services.
-
-1. **Root `.env` Configuration**:
+## Quick start (Docker)
 
 ```bash
 cp .env.example .env
-```
-
-Ensure key production secrets are securely generated:
-
-```bash
-# Generate high-entropy secrets for JWT and NextAuth
-openssl rand -base64 32
-```
-
-Configure `.env`:
-
-```env
-NODE_ENV=production
-PORT=3005
-
-# Frontend public API target
-NEXT_PUBLIC_API_URL=https://api.yourdomain.com
-# Or if using single-domain path routing:
-# NEXT_PUBLIC_API_URL=https://yourdomain.com/api
-
-# Database connection
-DATABASE_URL="file:/app/packages/database/prisma/dev.db"
-# Or for PostgreSQL:
-# DATABASE_URL="postgresql://gurukul:strongpassword@postgres:5432/gurukulx?schema=public"
-
-# Authentication Secrets
-NEXTAUTH_SECRET="your_generated_random_secret"
-NEXTAUTH_URL="https://yourdomain.com"
-JWT_SECRET="your_generated_jwt_secret"
-
-# Cloud Storage (Cloudflare R2 / AWS S3)
-R2_ACCOUNT_ID="your_account_id"
-R2_ACCESS_KEY_ID="your_access_key_id"
-R2_SECRET_ACCESS_KEY="your_secret_access_key"
-R2_BUCKET_NAME="gurukulx-media"
-NEXT_PUBLIC_R2_PUBLIC_URL="https://media.yourdomain.com"
-
-# SMTP Email (Optional - for invitations & notifications)
-SMTP_HOST="smtp.mailtrap.io"
-SMTP_PORT=587
-SMTP_USER="smtp_user"
-SMTP_PASS="smtp_password"
-SMTP_FROM_EMAIL="support@yourdomain.com"
-SMTP_FROM_NAME="GurukulX"
-```
-
-2. **Sync App Env Files**:
-
-```bash
-cp .env apps/api/.env
-cp .env apps/web/.env
-```
-
----
-
-### Option 1: Docker & Docker Compose (Recommended)
-
-GurukulX provides an optimized multi-stage [Dockerfile](./Dockerfile) and [docker-compose.yml](./docker-compose.yml).
-
-#### 1. Clone and Prepare
-
-```bash
-git clone https://github.com/your-org/GurukulX.git
-cd GurukulX
-cp .env.example .env
-# Edit .env with your production credentials
-```
-
-#### 2. Launch Containers
-
-Build and run the frontend and backend in detached mode:
-
-```bash
+# set JWT_SECRET (>= 32 random chars, e.g. `openssl rand -base64 48`) and POSTGRES_PASSWORD
 docker compose up -d --build
 ```
 
-#### 3. Initialize the Database
+- Web: http://localhost:3000 (`WEB_PORT`), API: http://localhost:3005 (`API_PORT`), PostgreSQL: `127.0.0.1:5434` (`DB_PORT`).
+- The API container runs `prisma migrate deploy` on start. Data lives in the `gurukulx_pgdata` volume; `docker compose down -v` deletes it.
+- `NEXT_PUBLIC_API_URL` is baked into the web bundle at build time and must be the URL the browser uses to reach the API. Changing it needs `docker compose build web`.
+- Images run as non-root with health checks (`GET /health` on the API, `GET /` on web).
+- Optional MinIO (S3) and Mailpit (SMTP): `docker compose --profile integrations up -d`, then point `.env` at them.
+- Signup is open (`POST /auth/signup` creates a user and workspace). For demo data run `DATABASE_URL=postgresql://gurukulx:<POSTGRES_PASSWORD>@localhost:5434/gurukulx npm run db:seed`.
 
-Initialize the Prisma database schema inside the API container:
-
-```bash
-docker compose exec api npx prisma db push --schema=packages/database/prisma/schema.prisma
-```
-
-#### 4. Verify Logs & Status
-
-```bash
-# Check running containers
-docker compose ps
-
-# View live application logs
-docker compose logs -f
-```
-
----
-
-### Option 2: Bare-Metal / VPS Deployment (PM2 + Nginx)
-
-For self-hosting directly on an Ubuntu/Debian VPS without Docker:
-
-#### 1. Install System Dependencies
+## Local development
 
 ```bash
-# Install Node.js 20 LTS & Git
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt-get install -y nodejs git build-essential
-
-# Install PM2 process manager globally
-sudo npm install -g pm2
-```
-
-#### 2. Clone Repository & Install Dependencies
-
-```bash
-git clone https://github.com/your-org/GurukulX.git /var/www/gurukulx
-cd /var/www/gurukulx
-
-# Install monorepo dependencies
 npm ci
+docker compose -f docker-compose.dev.yml up -d   # PostgreSQL :5434, Mailpit :1025/:8025, MinIO :9000/:9001
+cp .env.example .env                             # the API reads process.env; export these in your shell
+export DATABASE_URL=postgresql://gurukulx:gurukulx@localhost:5434/gurukulx JWT_SECRET=$(openssl rand -base64 48)
+npm run db:generate
+npm run db:migrate:deploy
+npm run db:seed          # optional
+npm run dev              # web :3000, API :3005
 ```
 
-#### 3. Configure Production Environment
+Demo logins (password `SEED_ADMIN_PASSWORD`, default `Password123!` outside production): `admin@`, `instructor@`, `student@gurukulx.dev` in "GurukulX Academy" and the same roles at `globex.dev` in "Globex Learning". `student@gurukulx.dev` is also a Globex student, which exercises workspace switching.
+
+## Configuration
+
+`.env.example` is the single template. Main variables:
+
+| Variable | Used by | Notes |
+|---|---|---|
+| `DATABASE_URL` | API, Prisma, seed | PostgreSQL URL (compose builds it from `POSTGRES_*`) |
+| `JWT_SECRET` | API | required, >= 32 chars, must not start with `your_` |
+| `PORT`, `WEB_URL`, `CORS_ORIGINS`, `TRUSTED_PROXY` | API | port (3005), link base for emails, CORS allow-list, `cloudflare` to trust `cf-ipcountry` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME` | API | without `SMTP_HOST` sending fails and the API reports `emailSent:false` |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE` | API | `R2_*` aliases accepted; without storage, uploads return 503 |
+| `MEDIA_MAX_BYTES`, `MEDIA_MAX_PRESIGNED_BYTES`, `MEDIA_WORKSPACE_LIMIT_BYTES` | API | upload limits |
+| `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WEB_URL`, `NEXT_DIST_DIR` | web | API URL (build time), share-link origin, build dir |
+| `POSTGRES_*`, `WEB_PORT`, `API_PORT`, `DB_PORT` | compose | |
+| `SEED_ADMIN_PASSWORD`, `SEED_DEMO`, `SEED_API_KEY` | seed | |
+| `TEST_DATABASE_URL`, `E2E_*` | tests | see below |
+
+## Database
+
+PostgreSQL only. Schema in `packages/database/prisma/schema.prisma`, migrations in `packages/database/prisma/migrations`.
+
+| Command (repo root) | Purpose |
+|---|---|
+| `npm run db:generate` | `prisma generate` |
+| `npm run db:migrate:deploy` | apply pending migrations (Docker and CI) |
+| `npm run db:migrate:dev` | create/apply a migration in development |
+| `npm run db:seed` | idempotent demo seed |
+
+The seed upserts on natural keys, so repeated runs do not duplicate rows, and never overwrites existing passwords. In production it refuses to run unless `SEED_DEMO=true` and `SEED_ADMIN_PASSWORD` is set.
+
+## Testing and CI
 
 ```bash
-cp .env.example .env
-cp .env apps/api/.env
-cp .env apps/web/.env
-# Edit .env with your production configuration
-nano .env
+npm run test -w api          # unit tests
+npm run test:e2e -w api      # integration: real Nest app + real PostgreSQL
+npm run test -w web          # vitest
+npm run lint && npm run check-types && npm run build
+npm run e2e:install && npm run e2e   # Playwright
 ```
 
-#### 4. Build Monorepo & Initialize Database
+API tests create uniquely named data and never truncate; use a disposable database (`TEST_DATABASE_URL`, falling back to `DATABASE_URL`).
 
-```bash
-# Push Prisma database schema
-cd packages/database
-npx prisma generate
-npx prisma db push
-cd ../..
+**Playwright** (`e2e/`, `playwright.config.ts`) drives real Chromium against the real API, PostgreSQL, Mailpit and MinIO: signup, login, emailed recovery, invitations, roles, authoring, enrollment, quizzes, progress, analytics, media upload, API keys, tenant isolation, route protection and member management. Prerequisites and `E2E_*` overrides are documented in `playwright.config.ts`; `docker-compose.dev.yml` supplies the services. `E2E_SKIP_BUILD=1` and `E2E_REUSE_SERVER=1` speed up reruns.
 
-# Build all applications (NestJS API & Next.js Web)
-npm run build
-```
+**CI** (`.github/workflows/ci.yml`): lint, type check, API unit and integration tests, web tests, build, migrations (clean deploy, drift check, double seed), Docker builds, and Playwright E2E with report upload.
 
-#### 5. Launch with PM2 Process Manager
+## Architecture and security
 
-```bash
-# Start Backend API
-pm2 start apps/api/dist/main.js --name "gurukulx-api"
+- The browser calls the API directly (CORS, bearer token); there is no server-side proxy.
+- The API is one NestJS app of feature modules (auth, workspaces, audience, courses, modules, lessons, enrollments, programs, tags, forums, widgets, media, api-keys, analytics, compliance, stats, dash, notifications, public, mail, storage). State lives in PostgreSQL; media in S3.
+- Identity comes only from a verified JWT (`Authorization: Bearer`, 15 min) or a workspace API key (`x-api-key: gk_live_...`, SHA-256 hash stored). Headers like `x-user-id` are ignored.
+- Refresh tokens are opaque, hashed, rotated on use; reuse revokes the family. The web app keeps the access token in memory and the refresh token in `localStorage` (trade-off documented in `apps/web/lib/session.ts`).
+- Passwords use bcrypt (8-128 chars, one uppercase, one digit). Reset and invite tokens are random, hashed and single use.
+- A global guard re-checks membership and role on every request; cross-tenant ids return 404; API keys never act as ADMIN.
+- `helmet`, strict CORS, global validation (`whitelist`, `forbidNonWhitelisted`), sanitized errors, rate limiting (10/min per IP on auth routes).
+- Uploads: type allow-list, size and per-workspace quota, short-lived signed download URLs.
 
-# Start Frontend Web App
-pm2 start npm --name "gurukulx-web" -- run start --workspace=web
+## Integrations and known limits
 
-# Persist PM2 processes across server reboots
-pm2 save
-pm2 startup
-```
+- Mail: generic SMTP; failures are reported to the caller. No retry queue.
+- Storage: any S3 API (AWS, R2, MinIO). The bucket must already exist and allow `PUT` from the web origin via CORS.
+- The `mcp` and `zapier` dashboard pages are informational; no Zapier or MCP server ships here.
+- No OAuth/social login, payments or video transcoding.
+- Reticle (`@reticlehq/*`) is a dev-time verification tool, never loaded in production builds.
 
----
+## Production checklist
 
-### Reverse Proxy & SSL Configuration
-
-Use **Nginx** as a reverse proxy to handle SSL termination and route traffic to the Web (`:3000`) and API (`:3005`) processes.
-
-#### Nginx Configuration (Subdomain Routing)
-
-Create `/etc/nginx/sites-available/gurukulx.conf`:
-
-```nginx
-# Web Frontend (yourdomain.com)
-server {
-    server_name yourdomain.com;
-
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_cache_bypass $http_upgrade;
-    }
-}
-
-# API Backend (api.yourdomain.com)
-server {
-    server_name api.yourdomain.com;
-
-    # Allow larger media and video uploads
-    client_max_body_size 100M;
-
-    location / {
-        proxy_pass http://127.0.0.1:3005;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_cache_bypass $http_upgrade;
-    }
-}
-```
-
-Enable the site and provision free Let's Encrypt SSL certificates:
-
-```bash
-sudo ln -s /etc/nginx/sites-available/gurukulx.conf /etc/nginx/sites-enabled/
-sudo nginx -t
-sudo systemctl reload nginx
-
-# Install Certbot & issue SSL
-sudo apt-get install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d yourdomain.com -d api.yourdomain.com
-```
-
----
-
-### Cloud Storage Setup (Cloudflare R2 / AWS S3)
-
-For storing and streaming course videos, assignments, and media attachments:
-
-1. **Create an S3 or Cloudflare R2 Bucket**: e.g., `gurukulx-media`.
-2. **Configure CORS**: Ensure your bucket allows requests from your domain:
-   ```json
-   [
-     {
-       "AllowedOrigins": ["https://yourdomain.com", "http://localhost:3000"],
-       "AllowedMethods": ["GET", "PUT", "POST", "HEAD"],
-       "AllowedHeaders": ["*"],
-       "ExposeHeaders": ["ETag"],
-       "MaxAgeSeconds": 3600
-     }
-   ]
-   ```
-3. **Public Access / Custom Domain**: Connect a custom domain (e.g., `media.yourdomain.com`) or enable public bucket access and set `NEXT_PUBLIC_R2_PUBLIC_URL`.
-
----
-
-### Updating & Maintenance
-
-#### Updating Docker Deployment
-
-```bash
-git pull origin main
-docker compose up -d --build
-docker compose exec api npx prisma db push --schema=packages/database/prisma/schema.prisma
-```
-
-#### Updating PM2 Deployment
-
-```bash
-cd /var/www/gurukulx
-git pull origin main
-npm ci
-cd packages/database && npx prisma db push && cd ../..
-npm run build
-pm2 reload all
-```
-
-#### Database Backups
-
-- **SQLite**: Backup the `dev.db` database file:
-  ```bash
-  sqlite3 packages/database/prisma/dev.db ".backup /var/backups/gurukulx_$(date +%F).db"
-  ```
-- **PostgreSQL**:
-  ```bash
-  pg_dump -U gurukul gurukulx > /var/backups/gurukulx_$(date +%F).sql
-  ```
-
----
-
-## 🛡 In-App Verification (Reticle)
-
-GurukulX is integrated with **[Reticle](https://reticle.sh)** — an in-app dev SDK and proof layer for AI agents and automated verification.
-
-### Key Capabilities
-
-- **Runtime Proof**: Drives the live Next.js application headlessly to inspect real network requests, store states, console logs, and DOM element attributes.
-- **Verification Command**: Run `/reticle` or `npx @reticlehq/server status` to inspect daemon status on bridge port `4400`.
-- **Saved Skill**: Reusable Reticle rules and capabilities scaffold are defined in [.agents/skills/reticle/SKILL.md](./.agents/skills/reticle/SKILL.md) and [AGENTS.md](./AGENTS.md).
-
----
-
-## 📊 Database Schema & Data Model
-
-The database schema defined in `packages/database/prisma/schema.prisma` models a complete educational ecosystem:
-
-```mermaid
-erDiagram
-    User ||--o{ WorkspaceMember : belongs_to
-    Workspace ||--o{ WorkspaceMember : has
-    Workspace ||--o{ Course : hosts
-    User ||--o{ Course : instructs
-    Course ||--o{ Module : contains
-    Module ||--o{ Lesson : contains
-    Lesson ||--o{ Progress : tracks
-    Lesson ||--o| Quiz : has
-    Lesson ||--o| Assignment : has
-    User ||--o{ Enrollment : enrolls
-    Course ||--o{ Enrollment : accepts
-    Workspace ||--o{ Forum : contains
-    Forum ||--o{ ForumPost : includes
-    User ||--o{ ForumPost : authors
-```
-
----
-
-## 🤝 Contributing
-
-Contributions are welcome! Please follow these guidelines:
-
-1. Create a feature branch: `git checkout -b feature/amazing-feature`
-2. Ensure code standards: `npm run lint` and `npm run check-types`
-3. Verify user-facing flows using Reticle verification before submitting PRs.
-4. Commit your changes and push to your branch.
-
----
-
-## 📜 License
-
-This project is licensed under the **UNLICENSED** / Proprietary license. All rights reserved.
+1. Unique strong `JWT_SECRET` and `POSTGRES_PASSWORD`.
+2. Terminate TLS in front of both services; set `WEB_URL`, `CORS_ORIGINS` and the `NEXT_PUBLIC_API_URL` build arg to public https URLs (the API trusts one proxy hop).
+3. Do not expose PostgreSQL publicly.
+4. Configure SMTP, or invites and resets cannot be delivered.
+5. Use a private S3 bucket with CORS for your web origin.
+6. Leave `SEED_DEMO` unset.
+7. Back up the database; migrations run at API start (`SKIP_MIGRATIONS=true` disables this).
+8. Run lint, type checks and all test suites in CI before deploying.
