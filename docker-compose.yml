@@ -1,27 +1,104 @@
-version: '3.8'
+# GurukulX production-like stack.
+#   cp .env.example .env   # then set JWT_SECRET (>= 32 chars) and POSTGRES_PASSWORD
+#   docker compose up -d --build
+#   docker compose --profile integrations up -d   # + MinIO (S3) and Mailpit (SMTP)
+# Host ports are overridable: WEB_PORT, API_PORT, DB_PORT.
+name: gurukulx
 
 services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gurukulx}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-gurukulx}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "${DB_BIND:-127.0.0.1}:${DB_PORT:-5434}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   api:
     build:
       context: .
-      target: api-runner
-    ports:
-      - "3005:3005"
+      target: api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
-      - NODE_ENV=production
-      - PORT=3005
-      - DATABASE_URL=file:./dev.db
-    restart: always
+      NODE_ENV: production
+      PORT: "3005"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-gurukulx}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-gurukulx}?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>= 32 random chars) in .env}
+      WEB_URL: ${WEB_URL:-http://localhost:${WEB_PORT:-3000}}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${WEB_PORT:-3000}}
+      # Optional integrations: only set inside the container when defined in .env / the shell.
+      SMTP_HOST:
+      SMTP_PORT:
+      SMTP_USER:
+      SMTP_PASS:
+      SMTP_SECURE:
+      SMTP_FROM_EMAIL:
+      SMTP_FROM_NAME:
+      S3_ENDPOINT:
+      S3_REGION:
+      S3_BUCKET:
+      S3_ACCESS_KEY_ID:
+      S3_SECRET_ACCESS_KEY:
+      S3_FORCE_PATH_STYLE:
+      MEDIA_MAX_BYTES:
+      MEDIA_WORKSPACE_LIMIT_BYTES:
+    ports:
+      - "${API_PORT:-3005}:3005"
 
   web:
     build:
       context: .
-      target: web-runner
-    ports:
-      - "3000:3000"
-    environment:
-      - NODE_ENV=production
-      - PORT=3000
+      target: web
+      args:
+        # Baked into the browser bundle at build time: must be reachable from the user's browser.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:${API_PORT:-3005}}
+    restart: unless-stopped
     depends_on:
-      - api
-    restart: always
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+
+  # ---- optional integrations (profile: integrations) ----------------------
+  minio:
+    profiles: [integrations]
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin}  # dev default; set S3_SECRET_ACCESS_KEY for anything shared
+    volumes:
+      - miniodata:/data
+    ports:
+      - "${MINIO_PORT:-9100}:9000"
+      - "${MINIO_CONSOLE_PORT:-9101}:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    profiles: [integrations]
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+
+volumes:
+  pgdata:
+  miniodata:
