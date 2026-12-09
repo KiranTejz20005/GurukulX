@@ -1,64 +1,77 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Headers, Request } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Post,
+  Put,
+  Query,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { WidgetsService } from './widgets.service';
+import {
+  CreateWidgetDto,
+  ListWidgetsQueryDto,
+  UpdateWidgetDto,
+} from './dto/widgets.dto';
+import { Public, Roles, WorkspaceId } from '../auth/decorators';
 
 @Controller('widgets')
 export class WidgetsController {
-  constructor(private readonly widgetsService: WidgetsService) {}
+  constructor(private readonly widgets: WidgetsService) {}
 
-  private resolveWorkspaceId(headers: Record<string, string>, req: any): string {
-    return headers['x-workspace-id'] || req.user?.workspaceId || 'dev-workspace-123';
-  }
-
-  // Public embed endpoint - no auth required
+  /** Public embed payload: published courses only, no workspace/member data. */
+  @Public()
   @Get('embed/:id')
   getPublicEmbed(@Param('id') id: string) {
-    return this.widgetsService.getPublicEmbed(id);
+    return this.widgets.getPublicEmbed(id);
   }
 
   @Get()
-  findAll(@Headers() headers: Record<string, string>, @Request() req: any) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.widgetsService.findAll(workspaceId);
+  @Roles('INSTRUCTOR')
+  async findAll(
+    @WorkspaceId() ws: string,
+    @Query() q: ListWidgetsQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { items, total } = await this.widgets.findAll(ws, q);
+    res.setHeader('X-Total-Count', String(total));
+    return items;
   }
 
   @Get(':id')
-  findOne(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Param('id') id: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.widgetsService.findOne(id, workspaceId);
+  @Roles('INSTRUCTOR')
+  findOne(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.widgets.findOne(id, ws);
+  }
+
+  @Get(':id/versions')
+  @Roles('INSTRUCTOR')
+  versions(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.widgets.versions(id, ws);
   }
 
   @Post()
-  create(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Body() body: { name: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] },
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.widgetsService.create(workspaceId, body);
+  @Roles('INSTRUCTOR')
+  create(@WorkspaceId() ws: string, @Body() dto: CreateWidgetDto) {
+    return this.widgets.create(ws, dto);
   }
 
   @Put(':id')
+  @Roles('INSTRUCTOR')
   update(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
+    @WorkspaceId() ws: string,
     @Param('id') id: string,
-    @Body() body: { name?: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] },
+    @Body() dto: UpdateWidgetDto,
   ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.widgetsService.update(id, workspaceId, body);
+    return this.widgets.update(id, ws, dto);
   }
 
   @Delete(':id')
-  remove(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Param('id') id: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.widgetsService.remove(id, workspaceId);
+  @Roles('INSTRUCTOR')
+  remove(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.widgets.remove(id, ws);
   }
 }

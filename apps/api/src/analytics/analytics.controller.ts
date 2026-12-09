@@ -1,62 +1,72 @@
-import { Body, Controller, Get, Headers, Post, Query } from '@nestjs/common';
-import { AnalyticsService } from './analytics.service';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { Public, Roles, WorkspaceId } from '../auth/decorators';
+import { AnalyticsService, trustedCountry } from './analytics.service';
 import { IngestEventBatchDto } from './dto/ingest-event.dto';
+import { DaysQueryDto, FunnelQueryDto } from './dto/range-query.dto';
+
+const TRACK_LIMIT = process.env.NODE_ENV === 'test' ? 10_000 : 60;
 
 @Controller('analytics')
 export class AnalyticsController {
-  constructor(private readonly analyticsService: AnalyticsService) {}
+  constructor(private readonly analytics: AnalyticsService) {}
 
+  /** Public (anonymous allowed). If a valid token is sent it is used to attribute auth-only events. */
+  @Public()
   @Post('track')
-  async trackEvents(
+  @HttpCode(200)
+  @Throttle({ default: { limit: TRACK_LIMIT, ttl: 60_000 } })
+  track(
     @Body() dto: IngestEventBatchDto,
-    @Headers('cf-ipcountry') cfCountry?: string,
+    @Req()
+    req: { user?: import('../auth/auth.types').AuthUser; ip?: string },
+    @Headers('cf-ipcountry') cf?: string,
+    @Headers('user-agent') ua?: string,
   ) {
-    return this.analyticsService.trackEvents(dto, cfCountry);
+    return this.analytics.trackEvents(dto, {
+      country: trustedCountry(cf),
+      userAgent: ua,
+      ip: req.ip,
+      user: req.user,
+    });
   }
 
   @Get('landing-stats')
-  async getLandingStats(
-    @Query('days') days?: string,
-    @Headers('x-workspace-id') workspaceId?: string,
-  ) {
-    const parsedDays = days ? parseInt(days, 10) : 30;
-    return this.analyticsService.getLandingStats(workspaceId, isNaN(parsedDays) ? 30 : parsedDays);
+  @Roles('INSTRUCTOR')
+  landing(@WorkspaceId() ws: string, @Query() q: DaysQueryDto) {
+    return this.analytics.getLandingStats(ws, q.days);
   }
 
   @Get('course-funnel')
-  async getCourseFunnel(
-    @Query('days') days?: string,
-    @Query('courseId') courseId?: string,
-    @Headers('x-workspace-id') workspaceId?: string,
-  ) {
-    const parsedDays = days ? parseInt(days, 10) : 30;
-    return this.analyticsService.getCourseFunnel(workspaceId, isNaN(parsedDays) ? 30 : parsedDays, courseId);
+  @Roles('INSTRUCTOR')
+  funnel(@WorkspaceId() ws: string, @Query() q: FunnelQueryDto) {
+    return this.analytics.getCourseFunnel(ws, q.days, q.courseId);
   }
 
   @Get('country-breakdown')
-  async getCountryBreakdown(
-    @Query('days') days?: string,
-    @Headers('x-workspace-id') workspaceId?: string,
-  ) {
-    const parsedDays = days ? parseInt(days, 10) : 30;
-    return this.analyticsService.getCountryBreakdown(workspaceId, isNaN(parsedDays) ? 30 : parsedDays);
+  @Roles('INSTRUCTOR')
+  countries(@WorkspaceId() ws: string, @Query() q: DaysQueryDto) {
+    return this.analytics.getCountryBreakdown(ws, q.days, q.limit);
   }
 
   @Get('top-courses')
-  async getTopCourses(
-    @Query('days') days?: string,
-    @Headers('x-workspace-id') workspaceId?: string,
-  ) {
-    const parsedDays = days ? parseInt(days, 10) : 30;
-    return this.analyticsService.getTopCourses(workspaceId, isNaN(parsedDays) ? 30 : parsedDays);
+  @Roles('INSTRUCTOR')
+  top(@WorkspaceId() ws: string, @Query() q: DaysQueryDto) {
+    return this.analytics.getTopCourses(ws, q.days, q.limit);
   }
 
   @Get('popular-types')
-  async getPopularTypes(
-    @Query('days') days?: string,
-    @Headers('x-workspace-id') workspaceId?: string,
-  ) {
-    const parsedDays = days ? parseInt(days, 10) : 30;
-    return this.analyticsService.getPopularTypes(workspaceId, isNaN(parsedDays) ? 30 : parsedDays);
+  @Roles('INSTRUCTOR')
+  types(@WorkspaceId() ws: string) {
+    return this.analytics.getPopularTypes(ws);
   }
 }
