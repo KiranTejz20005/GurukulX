@@ -1,187 +1,201 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CreateWidgetDto,
+  ListWidgetsQueryDto,
+  UpdateWidgetDto,
+} from './dto/widgets.dto';
+import { pageArgs } from '../common/lms/page';
+
+type Tx = Prisma.TransactionClient;
+const courseSummary = {
+  id: true,
+  title: true,
+  description: true,
+  thumbnail: true,
+  type: true,
+  published: true,
+} as const;
 
 @Injectable()
 export class WidgetsService {
   constructor(private prisma: PrismaService) {}
 
-  async findAll(workspaceId: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    return this.prisma.widget.findMany({
-      where: { workspaceId: wsId },
-      include: {
-        courses: {
-          include: {
-            course: {
-              select: {
-                id: true,
-                title: true,
-                thumbnail: true,
-                type: true,
-              },
-            },
+  async findAll(workspaceId: string, q: ListWidgetsQueryDto) {
+    const { skip, take } = pageArgs(q, 100);
+    const where = { workspaceId };
+    const [items, total] = await Promise.all([
+      this.prisma.widget.findMany({
+        where,
+        skip,
+        take,
+        include: {
+          courses: {
+            include: { course: { select: courseSummary } },
+            orderBy: { order: 'asc' },
           },
-          orderBy: { order: 'asc' },
+          _count: { select: { courses: true } },
         },
-        _count: {
-          select: { courses: true },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      }),
+      this.prisma.widget.count({ where }),
+    ]);
+    return { items, total };
   }
 
   async findOne(id: string, workspaceId: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    let widget = await this.prisma.widget.findFirst({
-      where: { id, workspaceId: wsId },
+    const widget = await this.prisma.widget.findFirst({
+      where: { id, workspaceId },
       include: {
         courses: {
-          include: {
-            course: true,
-          },
+          include: { course: { select: courseSummary } },
           orderBy: { order: 'asc' },
         },
-        versions: {
-          orderBy: { version: 'desc' },
-          take: 5,
-        },
+        versions: { orderBy: { version: 'desc' }, take: 5 },
       },
     });
-
-    if (!widget) {
-      widget = await this.prisma.widget.findUnique({
-        where: { id },
-        include: {
-          courses: {
-            include: {
-              course: true,
-            },
-            orderBy: { order: 'asc' },
-          },
-          versions: {
-            orderBy: { version: 'desc' },
-            take: 5,
-          },
-        },
-      });
-    }
-
     if (!widget) throw new NotFoundException('Widget not found');
     return widget;
   }
 
-  async create(
-    workspaceId: string,
-    data: { name: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] },
-  ) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    const widget = await this.prisma.widget.create({
-      data: {
-        workspaceId: wsId,
-        name: data.name,
-        theme: data.theme || 'dark',
-        layout: data.layout || 'grid',
-        primaryColor: data.primaryColor || '#3b82f6',
-      },
+  async versions(id: string, workspaceId: string) {
+    const w = await this.prisma.widget.findFirst({
+      where: { id, workspaceId },
+      select: { id: true },
     });
+    if (!w) throw new NotFoundException('Widget not found');
+    const rows = await this.prisma.widgetVersion.findMany({
+      where: { widgetId: id },
+      orderBy: { version: 'desc' },
+      take: 100,
+    });
+    return rows.map((v) => ({ ...v, config: safeJson(v.config) }));
+  }
 
-    if (data.courseIds && data.courseIds.length > 0) {
-      await this.prisma.widgetCourse.createMany({
-        data: data.courseIds.map((courseId, index) => ({
-          widgetId: widget.id,
-          courseId,
-          order: index,
-        })),
-      });
-    }
+  /** Every referenced course must live in the caller's workspace (else 404, nothing is written). */
+  private async assertCourses(
+    tx: Tx,
+    workspaceId: string,
+    courseIds: string[],
+  ) {
+    const unique = [...new Set(courseIds)];
+    if (unique.length !== courseIds.length)
+      throw new BadRequestException('courseIds must not contain duplicates');
+    if (!unique.length) return;
+    const found = await tx.course.count({
+      where: { id: { in: unique }, workspaceId },
+    });
+    if (found !== unique.length)
+      throw new NotFoundException('Course not found');
+  }
 
-    // Create initial version
-    await this.prisma.widgetVersion.create({
+  private async snapshot(tx: Tx, widgetId: string) {
+    const w = await tx.widget.findUniqueOrThrow({
+      where: { id: widgetId },
+      include: { courses: { orderBy: { order: 'asc' } } },
+    });
+    const last = await tx.widgetVersion.findFirst({
+      where: { widgetId },
+      orderBy: { version: 'desc' },
+    });
+    await tx.widgetVersion.create({
       data: {
-        widgetId: widget.id,
-        version: 1,
+        widgetId,
+        version: (last?.version ?? 0) + 1,
         config: JSON.stringify({
-          name: widget.name,
-          theme: widget.theme,
-          layout: widget.layout,
-          primaryColor: widget.primaryColor,
-          courses: data.courseIds || [],
+          name: w.name,
+          theme: w.theme,
+          layout: w.layout,
+          primaryColor: w.primaryColor,
+          courses: w.courses.map((c) => c.courseId),
         }),
       },
     });
-
-    return this.findOne(widget.id, wsId);
   }
 
-  async update(
-    id: string,
-    workspaceId: string,
-    data: { name?: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] },
-  ) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    await this.findOne(id, wsId);
-
-    await this.prisma.widget.update({
-      where: { id },
-      data: {
-        ...(data.name ? { name: data.name } : {}),
-        ...(data.theme ? { theme: data.theme } : {}),
-        ...(data.layout ? { layout: data.layout } : {}),
-        ...(data.primaryColor ? { primaryColor: data.primaryColor } : {}),
-      },
-    });
-
-    if (data.courseIds) {
-      await this.prisma.widgetCourse.deleteMany({
-        where: { widgetId: id },
+  async create(workspaceId: string, dto: CreateWidgetDto) {
+    const id = await this.prisma.$transaction(async (tx) => {
+      await this.assertCourses(tx, workspaceId, dto.courseIds ?? []);
+      const w = await tx.widget.create({
+        data: {
+          workspaceId,
+          name: dto.name.trim(),
+          theme: dto.theme,
+          layout: dto.layout,
+          primaryColor: dto.primaryColor,
+        },
       });
-      if (data.courseIds.length > 0) {
-        await this.prisma.widgetCourse.createMany({
-          data: data.courseIds.map((courseId, index) => ({
-            widgetId: id,
+      if (dto.courseIds?.length) {
+        await tx.widgetCourse.createMany({
+          data: dto.courseIds.map((courseId, order) => ({
+            widgetId: w.id,
             courseId,
-            order: index,
+            order,
           })),
         });
       }
-    }
-
-    // Add new snapshot version
-    const latestVersion = await this.prisma.widgetVersion.findFirst({
-      where: { widgetId: id },
-      orderBy: { version: 'desc' },
+      await this.snapshot(tx, w.id);
+      return w.id;
     });
-    const nextVer = (latestVersion?.version || 1) + 1;
+    return this.findOne(id, workspaceId);
+  }
 
-    await this.prisma.widgetVersion.create({
-      data: {
-        widgetId: id,
-        version: nextVer,
-        config: JSON.stringify(data),
-      },
+  async update(id: string, workspaceId: string, dto: UpdateWidgetDto) {
+    await this.prisma.$transaction(async (tx) => {
+      const w = await tx.widget.findFirst({
+        where: { id, workspaceId },
+        select: { id: true },
+      });
+      if (!w) throw new NotFoundException('Widget not found');
+      if (dto.courseIds)
+        await this.assertCourses(tx, workspaceId, dto.courseIds);
+      await tx.widget.updateMany({
+        where: { id, workspaceId },
+        data: {
+          ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+          ...(dto.theme !== undefined ? { theme: dto.theme } : {}),
+          ...(dto.layout !== undefined ? { layout: dto.layout } : {}),
+          ...(dto.primaryColor !== undefined
+            ? { primaryColor: dto.primaryColor }
+            : {}),
+        },
+      });
+      if (dto.courseIds) {
+        await tx.widgetCourse.deleteMany({ where: { widgetId: id } });
+        if (dto.courseIds.length) {
+          await tx.widgetCourse.createMany({
+            data: dto.courseIds.map((courseId, order) => ({
+              widgetId: id,
+              courseId,
+              order,
+            })),
+          });
+        }
+      }
+      await this.snapshot(tx, id);
     });
-
-    return this.findOne(id, wsId);
+    return this.findOne(id, workspaceId);
   }
 
   async remove(id: string, workspaceId: string) {
-    const wsId = await this.prisma.resolveWorkspaceId(workspaceId);
-    await this.findOne(id, wsId);
-    return this.prisma.widget.delete({
-      where: { id },
-    });
+    await this.findOne(id, workspaceId);
+    await this.prisma.widget.deleteMany({ where: { id, workspaceId } });
+    return { id, deleted: true };
   }
 
-  // Public embed endpoint payload
   async getPublicEmbed(id: string) {
     const widget = await this.prisma.widget.findUnique({
       where: { id },
       include: {
-        workspace: {
-          select: { id: true, name: true, slug: true },
-        },
+        workspace: { select: { name: true, slug: true } },
         courses: {
+          where: { course: { published: true } },
+          orderBy: { order: 'asc' },
           include: {
             course: {
               select: {
@@ -193,13 +207,10 @@ export class WidgetsService {
               },
             },
           },
-          orderBy: { order: 'asc' },
         },
       },
     });
-
     if (!widget) throw new NotFoundException('Widget not found');
-
     return {
       id: widget.id,
       name: widget.name,
@@ -207,7 +218,16 @@ export class WidgetsService {
       layout: widget.layout,
       primaryColor: widget.primaryColor,
       organization: widget.workspace.name,
+      organizationSlug: widget.workspace.slug,
       courses: widget.courses.map((wc) => wc.course),
     };
+  }
+}
+
+function safeJson(s: string) {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return null;
   }
 }

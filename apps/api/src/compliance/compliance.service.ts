@@ -1,467 +1,377 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { pageArgs, paged } from '../common/admin-pagination';
+import {
+  ComplianceCount,
+  ComplianceStatus,
+  DEFAULT_GRACE_DAYS,
+  DEFAULT_VALIDITY_MONTHS,
+  complianceRate,
+  computeComplianceStatus,
+  computeValidUntil,
+} from './compliance.logic';
+import {
+  CreateComplianceCourseDto,
+  LearnersQueryDto,
+} from './dto/compliance.dto';
 
-export type ComplianceStatus =
-  | 'compliant'
-  | 'expiring_soon'
-  | 'in_grace_period'
-  | 'non_compliant'
-  | 'in_progress'
-  | 'not_started'
-  | 'waived'
-  | 'no_record';
+export type { ComplianceStatus } from './compliance.logic';
+
+export interface ComplianceRow {
+  recordId: string | null;
+  userId: string;
+  courseId: string;
+  courseTitle: string;
+  status: ComplianceStatus;
+  completedAt: Date | null;
+  validUntil: Date | null;
+  cycleNumber: number;
+  enrolledAt: Date | null;
+  updatedAt: Date | null;
+}
+
+export interface ComplianceCourseRef {
+  id: string;
+  title: string;
+  description: string | null;
+  type: string;
+  validityMonths: number | null;
+  gracePeriodDays: number | null;
+  published: boolean;
+  thumbnail: string | null;
+}
+
+const emptyCounts = (): Record<ComplianceStatus, number> => ({
+  compliant: 0,
+  expiring_soon: 0,
+  in_grace_period: 0,
+  non_compliant: 0,
+  in_progress: 0,
+  not_started: 0,
+  waived: 0,
+});
 
 @Injectable()
 export class ComplianceService {
   constructor(private prisma: PrismaService) {}
 
-  private async resolveWorkspaceId(workspaceId?: string): Promise<string> {
-    if (workspaceId) {
-      const ws = await this.prisma.workspace.findUnique({ where: { id: workspaceId } });
-      if (ws) return ws.id;
-    }
-    const firstWs = await this.prisma.workspace.findFirst();
-    if (firstWs) return firstWs.id;
-
-    const newWs = await this.prisma.workspace.create({
-      data: {
-        name: 'GurukulX Academy',
-        slug: 'gurukulx-default',
+  /**
+   * One row per (compliance course, learner). Statuses are COMPUTED from facts + the current time
+   * (see compliance.logic.ts); the stored record status is only authoritative for `waived`.
+   * Only current members of the workspace are included.
+   */
+  async loadRows(
+    workspaceId: string,
+    courseId?: string,
+    now = new Date(),
+  ): Promise<{ courses: ComplianceCourseRef[]; rows: ComplianceRow[] }> {
+    const courses = await this.prisma.course.findMany({
+      where: {
+        workspaceId,
+        type: 'COMPLIANCE',
+        ...(courseId ? { id: courseId } : {}),
       },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        type: true,
+        validityMonths: true,
+        gracePeriodDays: true,
+        published: true,
+        thumbnail: true,
+      },
+      orderBy: { createdAt: 'desc' },
     });
-    return newWs.id;
-  }
-
-  async seedBaselineData(workspaceId: string) {
-    const complianceCourses = await this.prisma.course.findMany({
-      where: { workspaceId, type: 'COMPLIANCE' },
-    });
-
-    if (complianceCourses.length > 0) return;
-
-    // Get an instructor or admin
-    let instructor = await this.prisma.user.findFirst();
-    if (!instructor) {
-      instructor = await this.prisma.user.create({
-        data: {
-          email: 'admin@gurukulx.dev',
-          name: 'Compliance Officer',
+    if (courses.length === 0) return { courses, rows: [] };
+    const ids = courses.map((c) => c.id);
+    const [enrollments, records] = await Promise.all([
+      this.prisma.enrollment.findMany({
+        where: { courseId: { in: ids } },
+        select: {
+          courseId: true,
+          userId: true,
+          progress: true,
+          completedAt: true,
+          enrolledAt: true,
         },
-      });
-    }
-
-    // 1. Create a flagship Compliance Course: "Annual Security Awareness & Data Privacy 2026"
-    const course1 = await this.prisma.course.create({
-      data: {
-        workspaceId,
-        instructorId: instructor.id,
-        title: 'Annual Security Awareness & Data Privacy (HIPAA / GDPR / SOC2)',
-        description: 'Mandatory annual training covering phishing prevention, data protection, credential hygiene, and incident reporting.',
-        type: 'COMPLIANCE',
-        validityMonths: 12,
-        gracePeriodDays: 14,
-        published: true,
-        thumbnail: 'https://images.unsplash.com/photo-1563986768609-322da13575f3?w=800&auto=format&fit=crop&q=80',
-      },
-    });
-
-    // 2. Create second Compliance Course: "Workplace Health, Safety & Anti-Harassment"
-    const course2 = await this.prisma.course.create({
-      data: {
-        workspaceId,
-        instructorId: instructor.id,
-        title: 'Workplace Safety, Ethics & Anti-Harassment Training',
-        description: 'Standards for a safe, respectful, and inclusive working environment across all regional offices.',
-        type: 'COMPLIANCE',
-        validityMonths: 12,
-        gracePeriodDays: 30,
-        published: true,
-        thumbnail: 'https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?w=800&auto=format&fit=crop&q=80',
-      },
-    });
-
-    // Create a few realistic learners if they don't already exist
-    const learnerSeed = [
-      { email: 'alex.chen@gurukulx.dev', name: 'Alex Chen (Senior Dev)' },
-      { email: 'priya.sharma@gurukulx.dev', name: 'Priya Sharma (Product Lead)' },
-      { email: 'marcus.vance@gurukulx.dev', name: 'Marcus Vance (Security Analyst)' },
-      { email: 'elena.rostova@gurukulx.dev', name: 'Elena Rostova (HR Specialist)' },
-      { email: 'kiran.student@gurukulx.dev', name: 'Kiran Teja (Staff Engineer)' },
-      { email: 'david.kim@gurukulx.dev', name: 'David Kim (DevOps Engineer)' },
-      { email: 'sarah.connor@gurukulx.dev', name: 'Sarah Connor (Engineering Manager)' },
+      }),
+      this.prisma.courseCompletionRecord.findMany({
+        where: { courseId: { in: ids } },
+        orderBy: { cycleNumber: 'desc' },
+        distinct: ['courseId', 'userId'],
+        select: {
+          id: true,
+          courseId: true,
+          userId: true,
+          status: true,
+          completedAt: true,
+          validUntil: true,
+          cycleNumber: true,
+          updatedAt: true,
+        },
+      }),
+    ]);
+    const userIds = [
+      ...new Set([
+        ...enrollments.map((e) => e.userId),
+        ...records.map((r) => r.userId),
+      ]),
     ];
+    const members = await this.prisma.workspaceMember.findMany({
+      where: { workspaceId, userId: { in: userIds } },
+      select: { userId: true },
+    });
+    const memberSet = new Set(members.map((m) => m.userId));
 
-    const users: any[] = [];
-    for (const l of learnerSeed) {
-      let u = await this.prisma.user.findUnique({ where: { email: l.email } });
-      if (!u) {
-        u = await this.prisma.user.create({
-          data: {
-            email: l.email,
-            name: l.name,
-            image: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(l.name)}`,
-          },
-        });
-      }
-      users.push(u);
-
-      // Ensure workspace membership
-      await this.prisma.workspaceMember.upsert({
-        where: { userId_workspaceId: { userId: u.id, workspaceId } },
-        create: { userId: u.id, workspaceId, role: 'STUDENT' },
-        update: {},
+    const byKey = new Map<
+      string,
+      { enr?: (typeof enrollments)[number]; rec?: (typeof records)[number] }
+    >();
+    for (const e of enrollments)
+      byKey.set(`${e.courseId}:${e.userId}`, { enr: e });
+    for (const r of records) {
+      const k = `${r.courseId}:${r.userId}`;
+      byKey.set(k, { ...(byKey.get(k) ?? {}), rec: r });
+    }
+    const courseMap = new Map(courses.map((c) => [c.id, c]));
+    const rows: ComplianceRow[] = [];
+    for (const [key, { enr, rec }] of byKey) {
+      const [cid, uid] = key.split(':');
+      if (!memberSet.has(uid)) continue;
+      const course = courseMap.get(cid)!;
+      const completedAt = rec?.completedAt ?? enr?.completedAt ?? null;
+      const validUntil = completedAt
+        ? (rec?.validUntil ??
+          computeValidUntil(completedAt, course.validityMonths))
+        : null;
+      const status = computeComplianceStatus({
+        waived: rec?.status === 'waived',
+        completedAt,
+        validUntil,
+        gracePeriodDays: course.gracePeriodDays,
+        started: (enr?.progress ?? 0) > 0 || rec?.status === 'in_progress',
+        now,
+      });
+      rows.push({
+        recordId: rec?.id ?? null,
+        userId: uid,
+        courseId: cid,
+        courseTitle: course.title,
+        status,
+        completedAt,
+        validUntil,
+        cycleNumber: rec?.cycleNumber ?? 1,
+        enrolledAt: enr?.enrolledAt ?? null,
+        updatedAt: rec?.updatedAt ?? enr?.enrolledAt ?? null,
       });
     }
-
-    const now = new Date();
-
-    // Setup statuses across learners for Course 1
-    // Alex Chen: Compliant (completed 2 months ago, valid for 10 more months)
-    const validUntilCompliant = new Date(now);
-    validUntilCompliant.setMonth(now.getMonth() + 10);
-    await this.prisma.enrollment.upsert({
-      where: { userId_courseId: { userId: users[0].id, courseId: course1.id } },
-      create: { userId: users[0].id, courseId: course1.id },
-      update: {},
-    });
-    await this.prisma.courseCompletionRecord.upsert({
-      where: { courseId_userId_cycleNumber: { courseId: course1.id, userId: users[0].id, cycleNumber: 1 } },
-      create: {
-        courseId: course1.id,
-        userId: users[0].id,
-        status: 'compliant',
-        completedAt: new Date(Date.now() - 60 * 86400000),
-        validUntil: validUntilCompliant,
-        cycleNumber: 1,
-      },
-      update: {},
-    });
-
-    // Priya Sharma: Expiring soon (expires in 12 days)
-    const validUntilExpiring = new Date(Date.now() + 12 * 86400000);
-    await this.prisma.enrollment.upsert({
-      where: { userId_courseId: { userId: users[1].id, courseId: course1.id } },
-      create: { userId: users[1].id, courseId: course1.id },
-      update: {},
-    });
-    await this.prisma.courseCompletionRecord.upsert({
-      where: { courseId_userId_cycleNumber: { courseId: course1.id, userId: users[1].id, cycleNumber: 1 } },
-      create: {
-        courseId: course1.id,
-        userId: users[1].id,
-        status: 'expiring_soon',
-        completedAt: new Date(Date.now() - 350 * 86400000),
-        validUntil: validUntilExpiring,
-        cycleNumber: 1,
-      },
-      update: {},
-    });
-
-    // Marcus Vance: In grace period (expired 5 days ago, grace period is 14 days)
-    const validUntilGrace = new Date(Date.now() - 5 * 86400000);
-    await this.prisma.enrollment.upsert({
-      where: { userId_courseId: { userId: users[2].id, courseId: course1.id } },
-      create: { userId: users[2].id, courseId: course1.id },
-      update: {},
-    });
-    await this.prisma.courseCompletionRecord.upsert({
-      where: { courseId_userId_cycleNumber: { courseId: course1.id, userId: users[2].id, cycleNumber: 1 } },
-      create: {
-        courseId: course1.id,
-        userId: users[2].id,
-        status: 'in_grace_period',
-        completedAt: new Date(Date.now() - 370 * 86400000),
-        validUntil: validUntilGrace,
-        cycleNumber: 1,
-      },
-      update: {},
-    });
-
-    // Elena Rostova: Non-compliant (expired 45 days ago, past grace period)
-    const validUntilNonCompliant = new Date(Date.now() - 45 * 86400000);
-    await this.prisma.enrollment.upsert({
-      where: { userId_courseId: { userId: users[3].id, courseId: course1.id } },
-      create: { userId: users[3].id, courseId: course1.id },
-      update: {},
-    });
-    await this.prisma.courseCompletionRecord.upsert({
-      where: { courseId_userId_cycleNumber: { courseId: course1.id, userId: users[3].id, cycleNumber: 1 } },
-      create: {
-        courseId: course1.id,
-        userId: users[3].id,
-        status: 'non_compliant',
-        completedAt: new Date(Date.now() - 410 * 86400000),
-        validUntil: validUntilNonCompliant,
-        cycleNumber: 1,
-      },
-      update: {},
-    });
-
-    // Kiran Teja: In progress (started, not finished)
-    await this.prisma.enrollment.upsert({
-      where: { userId_courseId: { userId: users[4].id, courseId: course1.id } },
-      create: { userId: users[4].id, courseId: course1.id },
-      update: {},
-    });
-    await this.prisma.courseCompletionRecord.upsert({
-      where: { courseId_userId_cycleNumber: { courseId: course1.id, userId: users[4].id, cycleNumber: 1 } },
-      create: {
-        courseId: course1.id,
-        userId: users[4].id,
-        status: 'in_progress',
-        cycleNumber: 1,
-      },
-      update: {},
-    });
-
-    // David Kim: Not started
-    await this.prisma.enrollment.upsert({
-      where: { userId_courseId: { userId: users[5].id, courseId: course1.id } },
-      create: { userId: users[5].id, courseId: course1.id },
-      update: {},
-    });
-    await this.prisma.courseCompletionRecord.upsert({
-      where: { courseId_userId_cycleNumber: { courseId: course1.id, userId: users[5].id, cycleNumber: 1 } },
-      create: {
-        courseId: course1.id,
-        userId: users[5].id,
-        status: 'not_started',
-        cycleNumber: 1,
-      },
-      update: {},
-    });
-
-    // Sarah Connor: Waived
-    await this.prisma.enrollment.upsert({
-      where: { userId_courseId: { userId: users[6].id, courseId: course1.id } },
-      create: { userId: users[6].id, courseId: course1.id },
-      update: {},
-    });
-    await this.prisma.courseCompletionRecord.upsert({
-      where: { courseId_userId_cycleNumber: { courseId: course1.id, userId: users[6].id, cycleNumber: 1 } },
-      create: {
-        courseId: course1.id,
-        userId: users[6].id,
-        status: 'waived',
-        cycleNumber: 1,
-      },
-      update: {},
-    });
+    return { courses, rows };
   }
 
-  async getOverview(workspaceId?: string) {
-    const wsId = await this.resolveWorkspaceId(workspaceId);
-    await this.seedBaselineData(wsId);
-
-    const complianceCourses = await this.prisma.course.findMany({
-      where: { workspaceId: wsId, type: 'COMPLIANCE' },
-      select: { id: true },
-    });
-
-    const courseIds = complianceCourses.map((c) => c.id);
-
-    const records = await this.prisma.courseCompletionRecord.findMany({
-      where: { courseId: { in: courseIds } },
-    });
-
-    const counts: Record<ComplianceStatus, number> = {
-      compliant: 0,
-      non_compliant: 0,
-      expiring_soon: 0,
-      in_grace_period: 0,
-      in_progress: 0,
-      not_started: 0,
-      waived: 0,
+  async getOverview(workspaceId: string) {
+    const { rows } = await this.loadRows(workspaceId);
+    const counts: Record<ComplianceCount, number> = {
+      ...emptyCounts(),
       no_record: 0,
     };
-
-    for (const r of records) {
-      const s = (r.status || 'not_started') as ComplianceStatus;
-      if (counts[s] !== undefined) {
-        counts[s]++;
-      }
-    }
-
-    // Total members without an enrollment
-    const totalMembers = await this.prisma.workspaceMember.count({
-      where: { workspaceId: wsId },
-    });
-    const uniqueLearnersWithRecords = new Set(records.map((r) => r.userId)).size;
-    counts.no_record = Math.max(0, totalMembers - uniqueLearnersWithRecords);
-
+    for (const r of rows) counts[r.status]++;
+    const tracked = [...new Set(rows.map((r) => r.userId))];
+    const [students, trackedStudents] = await Promise.all([
+      this.prisma.workspaceMember.count({
+        where: { workspaceId, role: 'STUDENT' },
+      }),
+      tracked.length
+        ? this.prisma.workspaceMember.count({
+            where: { workspaceId, role: 'STUDENT', userId: { in: tracked } },
+          })
+        : Promise.resolve(0),
+    ]);
+    counts.no_record = Math.max(0, students - trackedStudents);
     return counts;
   }
 
-  async getCourses(workspaceId?: string) {
-    const wsId = await this.resolveWorkspaceId(workspaceId);
-    await this.seedBaselineData(wsId);
-
-    const courses = await this.prisma.course.findMany({
-      where: { workspaceId: wsId, type: 'COMPLIANCE' },
-      include: {
-        completionRecords: true,
-        enrollments: true,
-      },
-    });
-
+  async getCourses(workspaceId: string) {
+    const { courses, rows } = await this.loadRows(workspaceId);
     return courses.map((c) => {
-      const records = c.completionRecords;
-      const totalLearners = c.enrollments.length;
-
-      const compliantCount = records.filter((r) => r.status === 'compliant').length;
-      const expiringSoonCount = records.filter((r) => r.status === 'expiring_soon').length;
-      const gracePeriodCount = records.filter((r) => r.status === 'in_grace_period').length;
-      const nonCompliantCount = records.filter((r) => r.status === 'non_compliant').length;
-      const inProgressCount = records.filter((r) => r.status === 'in_progress').length;
-      const notStartedCount = records.filter((r) => r.status === 'not_started').length;
-      const waivedCount = records.filter((r) => r.status === 'waived').length;
-
-      const compliantTotal = compliantCount + waivedCount;
-      const complianceRate = totalLearners > 0 ? Number(((compliantTotal / totalLearners) * 100).toFixed(1)) : 0;
-
+      const mine = rows.filter((r) => r.courseId === c.id);
+      const k = emptyCounts();
+      for (const r of mine) k[r.status]++;
       return {
         id: c.id,
         title: c.title,
         description: c.description,
         type: c.type,
-        validityMonths: c.validityMonths || 12,
-        gracePeriodDays: c.gracePeriodDays || 14,
+        validityMonths: c.validityMonths ?? DEFAULT_VALIDITY_MONTHS,
+        gracePeriodDays: c.gracePeriodDays ?? DEFAULT_GRACE_DAYS,
         published: c.published,
         thumbnail: c.thumbnail,
-        totalLearners,
-        compliantCount,
-        expiringSoonCount,
-        gracePeriodCount,
-        nonCompliantCount,
-        inProgressCount,
-        notStartedCount,
-        waivedCount,
-        complianceRate,
+        totalLearners: mine.length,
+        compliantCount: k.compliant,
+        expiringSoonCount: k.expiring_soon,
+        gracePeriodCount: k.in_grace_period,
+        nonCompliantCount: k.non_compliant,
+        inProgressCount: k.in_progress,
+        notStartedCount: k.not_started,
+        waivedCount: k.waived,
+        complianceRate: complianceRate(k, mine.length),
       };
     });
   }
 
-  async getLearners(workspaceId?: string, courseId?: string) {
-    const wsId = await this.resolveWorkspaceId(workspaceId);
-    await this.seedBaselineData(wsId);
-
-    const whereClause: any = {
-      course: {
-        workspaceId: wsId,
-        type: 'COMPLIANCE',
-      },
-    };
-    if (courseId) {
-      whereClause.courseId = courseId;
-    }
-
-    const records = await this.prisma.courseCompletionRecord.findMany({
-      where: whereClause,
-      include: {
-        user: { select: { id: true, name: true, email: true, image: true } },
-        course: { select: { id: true, title: true, validityMonths: true, gracePeriodDays: true } },
-      },
-      orderBy: { updatedAt: 'desc' },
+  async getLearners(workspaceId: string, q: LearnersQueryDto) {
+    const { page, pageSize, skip, take } = pageArgs(q);
+    const { rows } = await this.loadRows(workspaceId, q.courseId);
+    const filtered = (
+      q.status ? rows.filter((r) => r.status === q.status) : rows
+    ).sort(
+      (a, b) =>
+        (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0) ||
+        a.userId.localeCompare(b.userId) ||
+        a.courseId.localeCompare(b.courseId),
+    );
+    const slice = filtered.slice(skip, skip + take);
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: [...new Set(slice.map((r) => r.userId))] } },
+      select: { id: true, name: true, email: true, image: true },
     });
-
-    return records.map((r) => ({
-      recordId: r.id,
-      userId: r.userId,
-      learnerName: r.user.name || 'Unnamed Learner',
-      learnerEmail: r.user.email,
-      learnerAvatar: r.user.image,
-      courseId: r.courseId,
-      courseTitle: r.course.title,
-      status: r.status as ComplianceStatus,
-      completedAt: r.completedAt ? r.completedAt.toISOString() : null,
-      validUntil: r.validUntil ? r.validUntil.toISOString() : null,
-      cycleNumber: r.cycleNumber,
-    }));
+    const uMap = new Map(users.map((u) => [u.id, u]));
+    const items = slice.map((r) => {
+      const u = uMap.get(r.userId);
+      return {
+        recordId: r.recordId,
+        userId: r.userId,
+        learnerName: u?.name || 'Unnamed Learner',
+        learnerEmail: u?.email ?? '',
+        learnerAvatar: u?.image ?? null,
+        courseId: r.courseId,
+        courseTitle: r.courseTitle,
+        status: r.status,
+        completedAt: r.completedAt?.toISOString() ?? null,
+        validUntil: r.validUntil?.toISOString() ?? null,
+        cycleNumber: r.cycleNumber,
+      };
+    });
+    return paged(items, filtered.length, page, pageSize);
   }
 
-  async waiveCompliance(courseId: string, userId: string) {
-    const course = await this.prisma.course.findUnique({ where: { id: courseId } });
-    if (!course) throw new NotFoundException('Course not found');
-
-    const record = await this.prisma.courseCompletionRecord.upsert({
-      where: {
-        courseId_userId_cycleNumber: { courseId, userId, cycleNumber: 1 },
-      },
-      create: {
-        courseId,
-        userId,
-        status: 'waived',
-        cycleNumber: 1,
-      },
-      update: {
-        status: 'waived',
-      },
-    });
-
-    return { success: true, record };
+  private async assertTarget(
+    workspaceId: string,
+    courseId: string,
+    userId: string,
+  ) {
+    const [course, member] = await Promise.all([
+      this.prisma.course.findFirst({
+        where: { id: courseId, workspaceId },
+        select: { id: true, validityMonths: true },
+      }),
+      this.prisma.workspaceMember.findUnique({
+        where: { userId_workspaceId: { userId, workspaceId } },
+        select: { id: true },
+      }),
+    ]);
+    if (!course || !member)
+      throw new NotFoundException('Course or learner not found');
+    return course;
   }
 
-  async resetCompliance(courseId: string, userId: string) {
-    const course = await this.prisma.course.findUnique({ where: { id: courseId } });
-    if (!course) throw new NotFoundException('Course not found');
-
+  async waiveCompliance(workspaceId: string, courseId: string, userId: string) {
+    await this.assertTarget(workspaceId, courseId, userId);
     const latest = await this.prisma.courseCompletionRecord.findFirst({
       where: { courseId, userId },
       orderBy: { cycleNumber: 'desc' },
     });
-
-    const nextCycle = (latest?.cycleNumber || 0) + 1;
-
-    // Reset progress in lessons
-    const lessons = await this.prisma.lesson.findMany({
-      where: { module: { courseId } },
-      select: { id: true },
-    });
-    const lessonIds = lessons.map((l) => l.id);
-
-    if (lessonIds.length > 0) {
-      await this.prisma.progress.deleteMany({
-        where: {
-          userId,
-          lessonId: { in: lessonIds },
-        },
-      });
-    }
-
-    const newRecord = await this.prisma.courseCompletionRecord.create({
-      data: {
-        courseId,
-        userId,
-        status: 'not_started',
-        cycleNumber: nextCycle,
-      },
-    });
-
-    return { success: true, record: newRecord };
+    const record = latest
+      ? await this.prisma.courseCompletionRecord.update({
+          where: { id: latest.id },
+          data: { status: 'waived' },
+        })
+      : await this.prisma.courseCompletionRecord.create({
+          data: { courseId, userId, status: 'waived', cycleNumber: 1 },
+        });
+    return { success: true, record };
   }
 
-  async createComplianceCourse(workspaceId: string | undefined, data: { title: string; description?: string; validityMonths?: number; gracePeriodDays?: number }) {
-    const wsId = await this.resolveWorkspaceId(workspaceId);
-    let instructor = await this.prisma.user.findFirst();
-    if (!instructor) {
-      instructor = await this.prisma.user.create({
-        data: { email: 'admin@gurukulx.dev', name: 'Compliance Officer' },
-      });
-    }
+  /** Starts a new compliance cycle: clears lesson progress, resets the enrollment, creates a `not_started` record. */
+  async resetCompliance(workspaceId: string, courseId: string, userId: string) {
+    await this.assertTarget(workspaceId, courseId, userId);
+    const latest = await this.prisma.courseCompletionRecord.findFirst({
+      where: { courseId, userId },
+      orderBy: { cycleNumber: 'desc' },
+    });
+    const [, , record] = await this.prisma.$transaction([
+      this.prisma.progress.deleteMany({
+        where: { userId, lesson: { module: { courseId } } },
+      }),
+      this.prisma.enrollment.updateMany({
+        where: { courseId, userId },
+        data: { progress: 0, completedAt: null },
+      }),
+      this.prisma.courseCompletionRecord.create({
+        data: {
+          courseId,
+          userId,
+          status: 'not_started',
+          cycleNumber: (latest?.cycleNumber ?? 0) + 1,
+        },
+      }),
+    ]);
+    return { success: true, record };
+  }
 
-    const course = await this.prisma.course.create({
+  async createComplianceCourse(
+    workspaceId: string,
+    instructorId: string,
+    data: CreateComplianceCourseDto,
+  ) {
+    return this.prisma.course.create({
       data: {
-        workspaceId: wsId,
-        instructorId: instructor.id,
+        workspaceId,
+        instructorId,
         title: data.title,
         description: data.description,
         type: 'COMPLIANCE',
-        validityMonths: data.validityMonths || 12,
-        gracePeriodDays: data.gracePeriodDays || 14,
+        validityMonths: data.validityMonths ?? DEFAULT_VALIDITY_MONTHS,
+        gracePeriodDays: data.gracePeriodDays ?? DEFAULT_GRACE_DAYS,
         published: true,
       },
     });
+  }
 
-    return course;
+  /**
+   * For other modules (enrollments/lessons): call when a learner finishes a COMPLIANCE course.
+   * Stamps completedAt and validUntil (= completedAt + course validityMonths) on the learner's current cycle.
+   * No-op for non-compliance courses or when the current cycle is already completed.
+   */
+  async recordCompletion(
+    courseId: string,
+    userId: string,
+    completedAt = new Date(),
+  ) {
+    const course = await this.prisma.course.findUnique({
+      where: { id: courseId },
+      select: { type: true, validityMonths: true },
+    });
+    if (!course || course.type !== 'COMPLIANCE') return null;
+    const latest = await this.prisma.courseCompletionRecord.findFirst({
+      where: { courseId, userId },
+      orderBy: { cycleNumber: 'desc' },
+    });
+    if (latest?.completedAt) return latest;
+    const data = {
+      completedAt,
+      validUntil: computeValidUntil(completedAt, course.validityMonths),
+      status: 'compliant',
+    };
+    if (latest) {
+      if (latest.status === 'waived') return latest;
+      return this.prisma.courseCompletionRecord.update({
+        where: { id: latest.id },
+        data,
+      });
+    }
+    return this.prisma.courseCompletionRecord.create({
+      data: { courseId, userId, cycleNumber: 1, ...data },
+    });
   }
 }
