@@ -1,30 +1,106 @@
-import { Controller, Post, Body, HttpCode, HttpStatus } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  Post,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
+import { CurrentUser, Public } from './decorators';
+import type { AuthUser } from './auth.types';
+import {
+  AcceptInviteDto,
+  ForgotPasswordDto,
+  LoginDto,
+  RefreshDto,
+  ResetPasswordDto,
+  SignupDto,
+  SwitchWorkspaceDto,
+} from './dto/auth.dto';
+
+const refreshLimit = () => ({
+  default: { limit: process.env.NODE_ENV === 'test' ? 1000 : 60, ttl: 60_000 },
+});
+const strict = () => ({
+  default: { limit: process.env.NODE_ENV === 'test' ? 1000 : 10, ttl: 60_000 },
+});
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly auth: AuthService) {}
 
+  @Public()
+  @Throttle(strict())
   @Post('signup')
-  signup(@Body() body: { email: string; name: string; password?: string; workspaceSlug?: string }) {
-    return this.authService.signup(body);
+  signup(@Body() dto: SignupDto, @Headers('user-agent') ua?: string) {
+    return this.auth.signup(dto, ua);
   }
 
+  @Public()
+  @Throttle(strict())
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  login(@Body() body: { email: string; password?: string }) {
-    return this.authService.login(body);
+  login(@Body() dto: LoginDto, @Headers('user-agent') ua?: string) {
+    return this.auth.login(dto, ua);
   }
 
+  @Public()
+  @Throttle(refreshLimit())
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  refresh(@Body() dto: RefreshDto, @Headers('user-agent') ua?: string) {
+    return this.auth.refresh(dto.refreshToken, ua);
+  }
+
+  @Public()
+  @Post('logout')
+  @HttpCode(HttpStatus.OK)
+  logout(@Body() dto: RefreshDto) {
+    return this.auth.logout(dto.refreshToken);
+  }
+
+  @Public()
+  @Throttle(strict())
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
-  forgotPassword(@Body('email') email: string) {
-    return this.authService.forgotPassword(email);
+  forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.auth.forgotPassword(dto.email);
   }
 
+  @Public()
+  @Throttle(strict())
   @Post('reset-password')
   @HttpCode(HttpStatus.OK)
-  resetPassword(@Body() body: { token: string; newPassword: string }) {
-    return this.authService.resetPassword(body);
+  resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.auth.resetPassword(dto.token, dto.newPassword);
+  }
+
+  @Public()
+  @Throttle(strict())
+  @Post('accept-invite')
+  @HttpCode(HttpStatus.OK)
+  acceptInvite(
+    @Body() dto: AcceptInviteDto,
+    @Headers('user-agent') ua?: string,
+  ) {
+    return this.auth.acceptInvite(dto, ua);
+  }
+
+  @Post('switch-workspace')
+  @HttpCode(HttpStatus.OK)
+  switchWorkspace(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: SwitchWorkspaceDto,
+    @Headers('user-agent') ua?: string,
+  ) {
+    return this.auth.switchWorkspace(user.id, dto.workspaceId, ua);
+  }
+
+  @Get('me')
+  me(@CurrentUser() user: AuthUser) {
+    return this.auth.me(user.id, user.workspaceId);
   }
 }
