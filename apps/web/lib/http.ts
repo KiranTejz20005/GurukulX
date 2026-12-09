@@ -1,0 +1,98 @@
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
+import { API_URL } from './config'
+import type { TokenResponse } from './auth-types'
+import { applyTokenResponse, clearSession, getAccessToken, getRefreshToken } from './session'
+
+/** Shared axios instance for the whole app. Identity is the Bearer token only. */
+export const apiClient = axios.create({
+  baseURL: API_URL,
+  headers: { 'Content-Type': 'application/json' },
+})
+
+/** Bare client without interceptors for auth endpoints (avoids refresh loops). */
+export const authHttp = axios.create({
+  baseURL: API_URL,
+  headers: { 'Content-Type': 'application/json' },
+})
+
+type SessionEndHandler = (reason: 'expired') => void
+let sessionEndHandler: SessionEndHandler | null = null
+
+/** AuthProvider registers how to navigate when the session can no longer be refreshed. */
+export function setSessionEndHandler(h: SessionEndHandler | null) {
+  sessionEndHandler = h
+}
+
+let refreshPromise: Promise<string> | null = null
+
+/** One shared in-flight refresh; every concurrent 401 awaits the same promise. */
+export function refreshAccessToken(): Promise<string> {
+  if (!refreshPromise) {
+    const rt = getRefreshToken()
+    if (!rt) {
+      return Promise.reject(new Error('No refresh token'))
+    }
+    refreshPromise = authHttp
+      .post<TokenResponse>('/auth/refresh', { refreshToken: rt })
+      .then((res) => {
+        applyTokenResponse(res.data)
+        return res.data.accessToken
+      })
+      .finally(() => {
+        refreshPromise = null
+      })
+  }
+  return refreshPromise
+}
+
+function endSession() {
+  clearSession()
+  if (sessionEndHandler) {
+    sessionEndHandler('expired')
+  } else if (typeof window !== 'undefined') {
+    const { pathname, search } = window.location
+    if (!/^\/(login|signup|forgot-password|reset-password|accept-invite)/.test(pathname)) {
+      window.location.assign(
+        `/login?reason=expired&next=${encodeURIComponent(pathname + search)}`,
+      )
+    }
+  }
+}
+
+apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  const token = getAccessToken()
+  if (token) config.headers.set('Authorization', `Bearer ${token}`)
+  return config
+})
+
+type Retriable = InternalAxiosRequestConfig & { _retried?: boolean }
+
+apiClient.interceptors.response.use(
+  (r) => r,
+  async (error: AxiosError) => {
+    const original = error.config as Retriable | undefined
+    if (error.response?.status !== 401 || !original || original._retried) {
+      return Promise.reject(error)
+    }
+    original._retried = true
+    try {
+      const token = await refreshAccessToken()
+      original.headers.set('Authorization', `Bearer ${token}`)
+      return apiClient(original)
+    } catch {
+      endSession()
+      return Promise.reject(error)
+    }
+  },
+)
+
+/** Extract a human-readable message from an API error (NestJS shape). */
+export function errorMessage(err: unknown, fallback = 'Something went wrong. Please try again.'): string {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as { message?: string | string[] } | undefined
+    if (Array.isArray(data?.message)) return data.message.join('. ')
+    if (typeof data?.message === 'string') return data.message
+    if (!err.response) return 'Cannot reach the server. Check your connection.'
+  }
+  return fallback
+}
