@@ -1,5 +1,7 @@
 # GurukulX Codebase Audit
 
+> **Update 2026-12-09:** Sections 1 to 6 are the original audit of `cms` @ `0bf3b92` and are kept as the baseline. Section 7 records what was remediated on branch `chore/cms-platform-completion` and how each item was re-checked.
+
 **Date:** 2026-12-09 · **Branch:** `cms` @ `0bf3b92` · **Method:** static review of the repo (schema, API modules, web client, build/deploy config). The app was not run, and no load or penetration testing was done. `tsc --noEmit` on `apps/api` passes.
 
 ---
@@ -160,3 +162,52 @@ The README describes features as complete that are stubs or absent: JWT auth, Cl
 ## 6. Scope and limitations
 
 This audit is based on reading the source and config only. Not covered: runtime behaviour, UI verification, dependency vulnerability scanning (`npm audit`), the full contents of every service and page (about 20 dashboard pages were checked by structure, not line by line), and the seed script. A follow-up pass should run the app with real auth in place and add automated cross-tenant tests.
+
+---
+
+## 7. Remediation status and re-verification
+
+Re-checked on branch `chore/cms-platform-completion`. "Static" means confirmed by reading or grepping the code; "ran" means the command was executed in this re-check.
+
+### 7.1 Commands run in this re-check
+
+| Check | Result |
+|---|---|
+| `npm run check-types` (api + web) | passed |
+| `npm run build` (api + web) | passed |
+| `npm run lint` | 0 errors, 1195 `no-unsafe-*` warnings (rules downgraded from error to warning) |
+| `npm run test -w web` (vitest) | 15 files, 67 tests passed on 4 of 5 runs; the first run exited non-zero and I did not capture its output, so a flake is possible and unexplained |
+| `npm run test -w api` (unit) | no unit tests exist; jest exits 0 with `--passWithNoTests` |
+| API integration suites (`test:e2e -w api`) and Playwright E2E | **not run**: no PostgreSQL and no Docker daemon on this machine. They exist (24 API suites, 9 Playwright specs) but their results here are unverified |
+| GitHub Actions workflow | never executed |
+
+### 7.2 Findings
+
+| ID | Finding | Status | Evidence |
+|---|---|---|---|
+| C1 | No authentication | Fixed (static) | bcrypt passwords, JWT, rotating refresh tokens; reset token no longer returned. Backed by `auth.e2e-spec.ts` (not run here) |
+| C2 | Authorization never enforced | Fixed (static) | `JwtAuthGuard` and `RolesGuard` registered as `APP_GUARD` in `auth.module.ts`; `x-user-role` is no longer read; public routes opt in with `@Public()` |
+| C3 | Tenant isolation | Fixed (static) | `resolveWorkspaceId`, `resolveUserId`, `dev-*` and `demo-user` are gone from the API and web; the only `where: { id }` queries left are guarded by a prior scoped lookup (`lessons.service.ts`) or are the intentionally public widget embed |
+| H1 | Plaintext API keys | Fixed (static) | only `keyHash: sha256(key)` is stored |
+| H2 | CORS, DTOs, rate limiting | Fixed (static) | `helmet`, allow-list CORS in `app.setup.ts`, global `ThrottlerGuard`, DTO files per module |
+| H3 | Analytics ingestion | Partly fixed | ingestion is validated and the country header is only trusted when `TRUSTED_PROXY=cloudflare`; the endpoint is still public by design, so it can still be spammed within the rate limit |
+| M1 | Error filter leaks | Fixed (static) | non-HTTP errors map to fixed messages; 5xx are logged, not returned |
+| M2 | Signup logic | Fixed (static) | signup always creates a new workspace with the user as ADMIN |
+| L1 | Hard-coded web identity | Fixed (static) | `AuthProvider`, `lib/session.ts`, `proxy.ts` route guard; no `x-*` identity headers sent |
+| 3.2 | SQLite, enums, indexes, cascades, migrations | Fixed (static) | `provider = "postgresql"`, `env("DATABASE_URL")`, 4 enums, 16 `@@index`, 45 `onDelete`, 3 migrations, seed idempotent |
+| 3.3 | Duplication, pagination, committed build output | Mostly fixed | compiled `.js/.d.ts/.map` removed from `packages/database`; list endpoints paginate per `IMPLEMENTATION.md`; not every list endpoint was re-read |
+| 3.3 | Placeholder tests | Replaced | placeholders deleted; there are still **no API unit tests**, only integration tests |
+| 3.4 | Frontend | Mostly fixed | React Query, `error.tsx`, `loading.tsx`, `not-found.tsx`, `proxy.ts` added; hard-coded `3001` and `/gurukulx` URLs removed. **Still open:** `app/layout.tsx` keeps the `dangerouslySetInnerHTML` script; `packages/ui` and `packages/types` not consolidated |
+| 3.4 | `any` usage | Improved, not eliminated | 39 non-test occurrences in api + web, down from about 63 |
+| 3.5 | CI | Added, unverified | `.github/workflows/ci.yml`; API `lint` no longer mutates files (`lint:fix` is separate) |
+| 3.6 | Docker and env | Fixed (static) | `USER node`, health checks, Postgres service with a volume, `NEXT_PUBLIC_API_URL` passed as a build arg, Windows path removed from `.env.example`; not rebuilt in this re-check (no Docker) |
+| 3.7 | README accuracy | Rewritten | README now states the real feature set and its limits |
+
+### 7.3 Remaining gaps
+
+- API integration and Playwright results are unconfirmed in this re-check; run them against a disposable PostgreSQL before relying on the "Fixed" statuses above.
+- About 1195 lint warnings remain because the `no-unsafe-*` rules were downgraded.
+- No email verification on signup; refresh token is kept in `localStorage`.
+- Not exercised against real providers: Cloudflare R2, a production SMTP service.
+- Media size is capped near 2 GB (Int32 column) and the quota check is not atomic.
+- Not browser-tested: forum reply UI, free-preview checkbox, drag-and-drop.
