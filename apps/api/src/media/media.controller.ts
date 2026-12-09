@@ -1,60 +1,74 @@
-import { Controller, Get, Post, Delete, Body, Param, Query, Headers, Request } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
+import { CurrentUser, Roles, WorkspaceId } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
 import { MediaService } from './media.service';
+import { ListMediaQueryDto, UploadUrlDto } from './dto/media.dto';
+import { maxUploadBytes } from './media.constants';
 
 @Controller('media')
 export class MediaController {
-  constructor(private readonly mediaService: MediaService) {}
-
-  private resolveWorkspaceId(headers: Record<string, string>, req: any): string {
-    return headers['x-workspace-id'] || req.user?.workspaceId || 'dev-workspace-123';
-  }
+  constructor(private readonly media: MediaService) {}
 
   @Get()
-  findAll(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Query('type') type?: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.mediaService.findAll(workspaceId, type);
+  findAll(@WorkspaceId() ws: string, @Query() q: ListMediaQueryDto) {
+    return this.media.findAll(ws, q);
   }
 
   @Get('storage')
-  getStorage(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.mediaService.getStorageStats(workspaceId);
+  storage(@WorkspaceId() ws: string) {
+    return this.media.getStorageStats(ws);
   }
 
-  @Post()
-  create(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Body() body: { filename: string; url: string; mimeType: string; size: number },
+  @Post('upload')
+  @Roles('INSTRUCTOR')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: maxUploadBytes(), files: 1 },
+    }),
+  )
+  upload(
+    @CurrentUser() user: AuthUser,
+    @UploadedFile() file: Express.Multer.File,
   ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.mediaService.create(workspaceId, body);
+    return this.media.upload(user.workspaceId, user.id, file);
+  }
+
+  @Post('upload-url')
+  @Roles('INSTRUCTOR')
+  @HttpCode(201)
+  uploadUrl(@CurrentUser() user: AuthUser, @Body() dto: UploadUrlDto) {
+    return this.media.createUploadUrl(user.workspaceId, user.id, dto);
+  }
+
+  @Post(':id/complete')
+  @Roles('INSTRUCTOR')
+  @HttpCode(200)
+  complete(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.media.complete(id, ws);
   }
 
   @Get(':id')
-  findOne(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Param('id') id: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.mediaService.findOne(id, workspaceId);
+  findOne(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.media.findOne(id, ws);
   }
 
   @Delete(':id')
-  remove(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Param('id') id: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.mediaService.remove(id, workspaceId);
+  @Roles('INSTRUCTOR')
+  remove(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.media.remove(id, ws);
   }
 }
