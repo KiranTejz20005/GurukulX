@@ -1,10 +1,10 @@
 import { Module } from '@nestjs/common';
 import { StatsController } from './stats.controller';
 import { StatsService } from './stats.service';
-import { PrismaModule } from '../prisma/prisma.module';
+import { ComplianceModule } from '../compliance/compliance.module';
 
 @Module({
-  imports: [PrismaModule],
+  imports: [ComplianceModule],
   controllers: [StatsController],
   providers: [StatsService],
   exports: [StatsService],
