@@ -22,6 +22,7 @@ export function FeedbackDialog({ open, onOpenChange }: FeedbackDialogProps) {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!feedback.trim()) return
+    window.location.href = `mailto:support@gurukulx.dev?subject=${encodeURIComponent("GurukulX feedback")}&body=${encodeURIComponent(feedback.trim())}`
     setSubmitted(true)
     setTimeout(() => {
       setSubmitted(false)
@@ -51,7 +52,7 @@ export function FeedbackDialog({ open, onOpenChange }: FeedbackDialogProps) {
               <Check className="w-5 h-5" />
             </div>
             <p className="text-sm font-semibold text-foreground">Thank you for your feedback!</p>
-            <p className="text-xs text-muted-foreground">Our team reviews every single submission.</p>
+            <p className="text-xs text-muted-foreground">Your email app should open with your message ready to send.</p>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4 pt-2">

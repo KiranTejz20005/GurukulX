@@ -1,313 +1,173 @@
 "use client"
 
-import { Save, RefreshCw, Eye, FileText, Image as ImageIcon, Video, HelpCircle, Check, PlayCircle, Sparkles, Share2 } from "lucide-react"
-import { api } from "@/lib/api"
-import { useState, useEffect, useRef } from "react"
-import { Button } from "@/components/ui/button"
+import * as React from "react"
+import { Check, Loader2, Save } from "lucide-react"
+import { api, type Course, type Lesson, type LessonType } from "@/lib/api"
+import { FormError } from "@/components/page/kit"
+import { useCourseMutation, sortedLessons } from "./hooks"
+import { QuizEditor, parseQuiz, validateQuiz, type QuizDraft } from "./QuizEditor"
 
-export function MiddlePanel({ 
-  course, 
-  activeModuleId, 
-  activeLessonId,
-  onUpdate 
-}: { 
-  course: any, 
-  activeModuleId: string | null, 
-  activeLessonId: string | null,
-  onUpdate: () => void 
-}) {
-  const [isSaving, setIsSaving] = useState(false)
-  const [saveSuccess, setSaveSuccess] = useState(false)
-  const [content, setContent] = useState("")
-  const [title, setTitle] = useState("")
-  const [videoUrl, setVideoUrl] = useState("")
-  const [lessonType, setLessonType] = useState<'TEXT' | 'VIDEO' | 'QUIZ' | 'ASSIGNMENT'>('TEXT')
-  const [isPreview, setIsPreview] = useState(false)
+interface Props {
+  course: Course
+  activeModuleId: string | null
+  activeLessonId: string | null
+  canEdit?: boolean
+}
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+const TYPES: LessonType[] = ["TEXT", "VIDEO", "QUIZ", "ASSIGNMENT"]
+const inputCls =
+  "w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
 
-  const activeModule = course?.modules?.find((m: any) => m.id === activeModuleId)
-  const activeLesson = activeLessonId ? activeModule?.lessons?.find((l: any) => l.id === activeLessonId) : null
+export function MiddlePanel({ course, activeModuleId, activeLessonId, canEdit = true }: Props) {
+  const mod = course.modules?.find((m) => m.id === activeModuleId)
+  const lesson = sortedLessons(mod?.lessons).find((l) => l.id === activeLessonId)
 
-  // Sync state when selection changes
-  useEffect(() => {
-    if (activeLesson) {
-      setTitle(activeLesson.title || "")
-      setContent(activeLesson.content || "")
-      setVideoUrl(activeLesson.videoUrl || "")
-      setLessonType(activeLesson.type || 'TEXT')
-    } else if (activeModule) {
-      setTitle(activeModule.title || "")
-      setContent(activeModule.description || "")
-      setVideoUrl("")
-      setLessonType('TEXT')
-    }
-    setIsPreview(false)
-  }, [activeLessonId, activeModuleId, course])
-
-  const handleSave = async () => {
-    if (!activeModuleId) return
-    setIsSaving(true)
-    setSaveSuccess(false)
-    try {
-      if (activeLessonId) {
-        await api.lessons.update(activeModuleId, activeLessonId, { 
-          title, 
-          content,
-          videoUrl: lessonType === 'VIDEO' ? videoUrl : undefined,
-          type: lessonType
-        })
-      } else {
-        await api.modules.update(course.id, activeModuleId, { 
-          title, 
-          description: content 
-        })
-      }
-      setSaveSuccess(true)
-      setTimeout(() => setSaveSuccess(false), 2000)
-      onUpdate()
-    } catch (e) {
-      console.error("Failed to save editor content", e)
-    } finally {
-      setIsSaving(false)
-    }
-  }
-
-  // Formatting helper for text toolbar
-  const insertFormatting = (prefix: string, suffix: string = "") => {
-    const textarea = textareaRef.current
-    if (!textarea) return
-
-    const start = textarea.selectionStart
-    const end = textarea.selectionEnd
-    const text = textarea.value
-    const selectedText = text.substring(start, end) || "text"
-    const replacement = `${prefix}${selectedText}${suffix}`
-
-    const newContent = text.substring(0, start) + replacement + text.substring(end)
-    setContent(newContent)
-
-    setTimeout(() => {
-      textarea.focus()
-      textarea.setSelectionRange(start + prefix.length, start + prefix.length + selectedText.length)
-    }, 50)
-  }
-
-  const handleInsertImage = () => {
-    const url = prompt("Enter Image URL:", "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=800")
-    if (url) {
-      insertFormatting(`\n![Image](${url})\n`)
-    }
-  }
-
-  const handleInsertVideo = () => {
-    const url = prompt("Enter Video Stream or Embed URL:", "https://www.youtube.com/embed/dQw4w9WgXcQ")
-    if (url) {
-      setVideoUrl(url)
-      setLessonType('VIDEO')
-      insertFormatting(`\n[Video](${url})\n`)
-    }
-  }
-
-  if (!activeModule) {
+  if (!mod) {
     return (
-      <div className="flex-1 bg-background flex flex-col h-full items-center justify-center text-muted-foreground p-8">
-        <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mb-4 text-primary">
-          <FileText className="w-8 h-8" />
+      <div className="flex flex-1 items-center justify-center p-8 text-center text-muted-foreground">
+        <div>
+          <p className="mb-1 text-lg font-semibold text-foreground">Nothing selected</p>
+          <p className="text-sm">Pick a module or lesson from the curriculum, or add a new module.</p>
         </div>
-        <p className="font-semibold text-lg text-foreground mb-1">No Item Selected</p>
-        <p className="text-sm text-center max-w-sm">Select a module or lesson from the left panel curriculum to begin editing.</p>
       </div>
     )
   }
+  return lesson ? (
+    <LessonEditor key={lesson.id} courseId={course.id} moduleId={mod.id} lesson={lesson} canEdit={canEdit} />
+  ) : (
+    <ModuleEditor key={mod.id} courseId={course.id} moduleId={mod.id} title={mod.title} lessonCount={mod.lessons?.length ?? 0} canEdit={canEdit} />
+  )
+}
+
+function SavedFlag({ show }: { show: boolean }) {
+  return (
+    <span role="status" className="flex items-center gap-1 text-xs text-green-600">
+      {show ? (<><Check className="h-3.5 w-3.5" aria-hidden /> Saved</>) : null}
+    </span>
+  )
+}
+
+function ModuleEditor({ courseId, moduleId, title: initial, lessonCount, canEdit }: { courseId: string; moduleId: string; title: string; lessonCount: number; canEdit: boolean }) {
+  const [title, setTitle] = React.useState(initial)
+  const save = useCourseMutation(courseId, (t: string) => api.modules.update(courseId, moduleId, { title: t }))
+  return (
+    <form
+      className="flex-1 space-y-4 overflow-y-auto p-6"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (title.trim() && !save.isPending) save.mutate(title.trim())
+      }}
+    >
+      <h2 className="text-lg font-semibold">Module</h2>
+      <div className="space-y-1.5">
+        <label htmlFor="module-title" className="text-sm font-medium">Module title</label>
+        <input id="module-title" className={inputCls} value={title} disabled={!canEdit} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
+      </div>
+      <p className="text-sm text-muted-foreground">{lessonCount} lesson{lessonCount === 1 ? "" : "s"} in this module.</p>
+      <FormError error={save.error} />
+      {canEdit ? (
+        <div className="flex items-center gap-3">
+          <button type="submit" disabled={save.isPending || !title.trim() || title === initial} className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
+            {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Save className="h-4 w-4" aria-hidden />} Save module
+          </button>
+          <SavedFlag show={save.isSuccess} />
+        </div>
+      ) : null}
+    </form>
+  )
+}
+
+function LessonEditor({ courseId, moduleId, lesson, canEdit }: { courseId: string; moduleId: string; lesson: Lesson; canEdit: boolean }) {
+  const [title, setTitle] = React.useState(lesson.title)
+  const [type, setType] = React.useState<LessonType>(lesson.type)
+  const [content, setContent] = React.useState(lesson.content ?? "")
+  const [videoUrl, setVideoUrl] = React.useState(lesson.videoUrl ?? "")
+  const [quiz, setQuiz] = React.useState<QuizDraft>(() => parseQuiz(lesson.quiz))
+  const [isPreview, setIsPreview] = React.useState(Boolean(lesson.isPreview))
+  const [localError, setLocalError] = React.useState<string | null>(null)
+
+  const [prompt, setPrompt] = React.useState(lesson.assignment?.prompt ?? "")
+  const save = useCourseMutation(courseId, async () => {
+    const saved = await api.lessons.update(moduleId, lesson.id, {
+      title: title.trim(),
+      type,
+      content,
+      isPreview,
+      ...(type === "VIDEO" ? { videoUrl: videoUrl.trim() } : {}),
+    })
+    if (type === "QUIZ") await api.lessons.saveQuiz(moduleId, lesson.id, quiz)
+    if (type === "ASSIGNMENT" && prompt.trim()) await api.lessons.saveAssignment(moduleId, lesson.id, { prompt: prompt.trim() })
+    return saved
+  })
+
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    setLocalError(null)
+    if (!title.trim()) return setLocalError("Lesson title is required.")
+    if (type === "VIDEO" && videoUrl.trim() && !/^https?:\/\//i.test(videoUrl.trim())) return setLocalError("Video URL must start with http:// or https://")
+    if (type === "QUIZ") {
+      const problem = validateQuiz(quiz)
+      if (problem) return setLocalError(problem)
+    }
+    if (!save.isPending) save.mutate(undefined)
+  }
 
   return (
-    <div className="flex-1 bg-background flex flex-col h-full relative text-foreground">
-      {/* Editor Top Bar */}
-      <div className="h-14 border-b border-border flex items-center justify-between px-6 shrink-0 bg-background/95 backdrop-blur z-10">
+    <form onSubmit={onSubmit} className="flex-1 space-y-5 overflow-y-auto p-6" aria-label="Lesson editor">
+      <div className="grid gap-4 sm:grid-cols-[1fr_180px]">
+        <div className="space-y-1.5">
+          <label htmlFor="lesson-title" className="text-sm font-medium">Lesson title</label>
+          <input id="lesson-title" className={inputCls} value={title} disabled={!canEdit} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor="lesson-type" className="text-sm font-medium">Type</label>
+          <select id="lesson-type" className={inputCls} value={type} disabled={!canEdit} onChange={(e) => setType(e.target.value as LessonType)}>
+            {TYPES.map((t) => (<option key={t} value={t}>{t.charAt(0) + t.slice(1).toLowerCase()}</option>))}
+          </select>
+        </div>
+      </div>
+
+      {type === "VIDEO" ? (
+        <div className="space-y-1.5">
+          <label htmlFor="lesson-video" className="text-sm font-medium">Video URL</label>
+          <input id="lesson-video" type="url" className={inputCls} value={videoUrl} disabled={!canEdit} placeholder="https://..." onChange={(e) => setVideoUrl(e.target.value)} />
+          <p className="text-xs text-muted-foreground">Paste a hosted video link. Files you upload in Media can be linked from there.</p>
+        </div>
+      ) : null}
+
+      {type === "ASSIGNMENT" ? (
+        <div className="space-y-1.5">
+          <label htmlFor="lesson-prompt" className="text-sm font-medium">Assignment prompt</label>
+          <textarea id="lesson-prompt" rows={4} className={inputCls} value={prompt} disabled={!canEdit} onChange={(e) => setPrompt(e.target.value)} placeholder="What should learners submit?" />
+        </div>
+      ) : null}
+
+      {type !== "QUIZ" ? (
+        <div className="space-y-1.5">
+          <label htmlFor="lesson-content" className="text-sm font-medium">Lesson content</label>
+          <textarea id="lesson-content" rows={14} className={`${inputCls} font-mono`} value={content} disabled={!canEdit} onChange={(e) => setContent(e.target.value)} placeholder="Write the lesson content. Plain text and line breaks are preserved." />
+        </div>
+      ) : (
+        <QuizEditor value={quiz} onChange={setQuiz} readOnly={!canEdit} />
+      )}
+
+      {type === "TEXT" || type === "VIDEO" ? (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={isPreview} disabled={!canEdit} onChange={(e) => setIsPreview(e.target.checked)} />
+          Free preview (visible on the public course page without enrolling)
+        </label>
+      ) : null}
+
+      {localError ? <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{localError}</p> : null}
+      <FormError error={save.error} />
+      {canEdit ? (
         <div className="flex items-center gap-3">
-          <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-primary/10 text-primary uppercase tracking-wider">
-            {activeLessonId ? lessonType : 'MODULE'}
-          </span>
-          <span className="text-xs font-medium text-muted-foreground">
-            {activeLesson ? (activeLesson.isPublished ? 'Published' : 'Draft') : 'Draft'}
-          </span>
+          <button type="submit" disabled={save.isPending} aria-busy={save.isPending} className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+            {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Save className="h-4 w-4" aria-hidden />} Save lesson
+          </button>
+          <SavedFlag show={save.isSuccess} />
         </div>
-
-        <div className="flex items-center gap-2">
-          <Button 
-            variant="outline"
-            size="sm"
-            className="h-8 text-xs gap-1.5"
-            onClick={() => {
-              const shareUrl = `${window.location.origin}/gurukulx/course/${course?.slug || course?.id}`
-              navigator.clipboard.writeText(shareUrl)
-              alert(`Course share link copied!\n${shareUrl}`)
-            }}
-          >
-            <Share2 className="w-3.5 h-3.5" />
-            Share Link
-          </Button>
-
-          <Button 
-            variant={isPreview ? "secondary" : "ghost"} 
-            size="sm" 
-            className="h-8 text-xs gap-1.5"
-            onClick={() => setIsPreview(!isPreview)}
-          >
-            <Eye className="w-3.5 h-3.5" /> 
-            {isPreview ? "Edit Mode" : "Preview"}
-          </Button>
-
-          <Button 
-            size="sm" 
-            className="h-8 text-xs gap-1.5" 
-            onClick={handleSave} 
-            disabled={isSaving}
-          >
-            {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : saveSuccess ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Save className="w-3.5 h-3.5" />}
-            {saveSuccess ? "Saved!" : "Save Draft"}
-          </Button>
-        </div>
-      </div>
-
-      {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto py-10 px-8 space-y-6">
-          {/* Title Input */}
-          <input 
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder={`${activeLessonId ? 'Lesson' : 'Module'} Title...`}
-            className="w-full text-3xl font-bold bg-transparent border-b border-transparent focus:border-border outline-none text-foreground placeholder:text-muted-foreground/40 pb-2 transition-colors"
-          />
-
-          {/* Lesson Type Selector (If editing a lesson) */}
-          {activeLessonId && (
-            <div className="flex items-center gap-2 bg-card p-2 rounded-xl border border-border text-xs">
-              <span className="text-muted-foreground font-medium px-2">Type:</span>
-              <button 
-                onClick={() => setLessonType('TEXT')}
-                className={`px-3 py-1.5 rounded-lg transition-colors font-medium ${lessonType === 'TEXT' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent text-muted-foreground'}`}
-              >
-                Text Lesson
-              </button>
-              <button 
-                onClick={() => setLessonType('VIDEO')}
-                className={`px-3 py-1.5 rounded-lg transition-colors font-medium ${lessonType === 'VIDEO' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent text-muted-foreground'}`}
-              >
-                Video Lesson
-              </button>
-              <button 
-                onClick={() => setLessonType('QUIZ')}
-                className={`px-3 py-1.5 rounded-lg transition-colors font-medium ${lessonType === 'QUIZ' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent text-muted-foreground'}`}
-              >
-                Interactive Quiz
-              </button>
-            </div>
-          )}
-
-          {/* Video URL Input if Video Lesson */}
-          {activeLessonId && lessonType === 'VIDEO' && (
-            <div className="p-4 border border-border rounded-xl bg-card space-y-2">
-              <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                <PlayCircle className="w-4 h-4 text-primary" /> Video Streaming URL
-              </label>
-              <input 
-                type="text" 
-                value={videoUrl}
-                onChange={(e) => setVideoUrl(e.target.value)}
-                placeholder="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
-                className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/20"
-              />
-            </div>
-          )}
-
-          {/* Editor Box or Preview Mode */}
-          {isPreview ? (
-            <div className="border border-border rounded-xl bg-card p-8 min-h-[400px] prose dark:prose-invert max-w-none shadow-sm">
-              <h2 className="text-2xl font-bold mb-4">{title}</h2>
-              {videoUrl && (
-                <div className="mb-6 aspect-video rounded-xl overflow-hidden bg-black border border-border flex items-center justify-center">
-                  <iframe src={videoUrl} className="w-full h-full" allowFullScreen />
-                </div>
-              )}
-              <div className="whitespace-pre-wrap leading-relaxed text-sm">
-                {content || <span className="text-muted-foreground italic">No content added yet.</span>}
-              </div>
-            </div>
-          ) : (
-            <div className="border border-border rounded-xl bg-card overflow-hidden shadow-sm">
-              {/* Formatting Toolbar */}
-              <div className="flex items-center gap-1 border-b border-border p-2 bg-muted/20 overflow-x-auto text-xs">
-                <button 
-                  onClick={() => insertFormatting("# ")}
-                  className="px-2 py-1 rounded hover:bg-accent text-foreground font-semibold hover:text-primary transition-colors"
-                >
-                  H1
-                </button>
-                <button 
-                  onClick={() => insertFormatting("## ")}
-                  className="px-2 py-1 rounded hover:bg-accent text-foreground font-semibold hover:text-primary transition-colors"
-                >
-                  H2
-                </button>
-
-                <div className="w-px h-4 bg-border mx-1" />
-
-                <button 
-                  onClick={() => insertFormatting("**", "**")}
-                  className="p-1.5 rounded hover:bg-accent text-foreground font-bold w-7 h-7 flex items-center justify-center"
-                  title="Bold"
-                >
-                  B
-                </button>
-                <button 
-                  onClick={() => insertFormatting("*", "*")}
-                  className="p-1.5 rounded hover:bg-accent text-foreground italic w-7 h-7 flex items-center justify-center"
-                  title="Italic"
-                >
-                  I
-                </button>
-                <button 
-                  onClick={() => insertFormatting("<u>", "</u>")}
-                  className="p-1.5 rounded hover:bg-accent text-foreground underline w-7 h-7 flex items-center justify-center"
-                  title="Underline"
-                >
-                  U
-                </button>
-
-                <div className="w-px h-4 bg-border mx-1" />
-
-                <button 
-                  onClick={handleInsertImage}
-                  className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground w-7 h-7 flex items-center justify-center"
-                  title="Insert Image"
-                >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                </button>
-                <button 
-                  onClick={handleInsertVideo}
-                  className="p-1.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground w-7 h-7 flex items-center justify-center"
-                  title="Insert Video Link"
-                >
-                  <Video className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              
-              {/* Text Area */}
-              <textarea
-                ref={textareaRef}
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="Start writing rich lesson content, module overview, or paste materials..."
-                className="w-full min-h-[450px] p-6 bg-transparent border-none outline-none resize-none text-foreground placeholder:text-muted-foreground/40 leading-relaxed text-sm font-sans"
-              />
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+      ) : null}
+    </form>
   )
 }

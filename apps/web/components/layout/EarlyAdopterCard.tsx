@@ -4,13 +4,16 @@ import * as React from "react"
 import { Rocket } from "lucide-react"
 import { UpgradeDialog } from "@/components/layout/UpgradeDialog"
 import { api } from "@/lib/api"
+import { useAuth } from "@/providers/AuthProvider"
 
 export function EarlyAdopterCard() {
   const [openUpgrade, setOpenUpgrade] = React.useState(false)
   const [studentCount, setStudentCount] = React.useState(0)
   const maxStudents = 20
+  const { isStaff, workspaceId } = useAuth()
 
   React.useEffect(() => {
+    if (!isStaff) return
     // Fetch live learner count from backend
     api.stats
       .getAnalytics()
@@ -22,10 +25,12 @@ export function EarlyAdopterCard() {
       .catch(() => {
         // Fallback to 0 if not loaded
       })
-  }, [])
+  }, [isStaff, workspaceId])
 
   const percentage = Math.min(100, Math.round((studentCount / maxStudents) * 100))
   const remaining = Math.max(0, maxStudents - studentCount)
+
+  if (!isStaff) return null
 
   return (
     <>

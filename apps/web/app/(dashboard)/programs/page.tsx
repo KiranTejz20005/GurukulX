@@ -2,92 +2,47 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { CheckSquare, Plus, Loader2, Award } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { api } from "@/lib/api"
+import { Layers, Plus, Trash2 } from "lucide-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { api, toItems, type Program } from "@/lib/api"
+import { ConfirmDialog, EmptyState, FormError, PageHeader, QueryState, useRole } from "@/components/page/kit"
 
 export default function ProgramsPage() {
-  const [programs, setPrograms] = React.useState<any[]>([])
-  const [loading, setLoading] = React.useState(true)
-
-  React.useEffect(() => {
-    api.programs.getAll()
-      .then((data) => {
-        setPrograms(Array.isArray(data) ? data : [])
-        setLoading(false)
-      })
-      .catch((err) => {
-        console.error("Failed to fetch programs", err)
-        setLoading(false)
-      })
-  }, [])
+  const qc = useQueryClient()
+  const { isStaff } = useRole()
+  const [toDelete, setToDelete] = React.useState<Program | null>(null)
+  const query = useQuery({ queryKey: ["programs"], queryFn: api.programs.getAll })
+  const programs = toItems(query.data)
+  const refresh = () => void qc.invalidateQueries({ queryKey: ["programs"] })
+  const del = useMutation({ mutationFn: (p: Program) => api.programs.delete(p.id), onSuccess: () => { setToDelete(null); refresh() } })
+  const toggle = useMutation({ mutationFn: (p: Program) => api.programs.update(p.id, { published: !p.published }), onSuccess: refresh })
 
   return (
-    <div className="text-foreground space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-border pb-6">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight mb-1">Programs</h1>
-          <p className="text-xs text-muted-foreground">Give groups of students access to multi-course certification tracks.</p>
-        </div>
-        <Button asChild className="gap-2">
-          <Link href="/programs/new">
-            <Plus className="w-4 h-4" /> New Program
-          </Link>
-        </Button>
-      </div>
-
-      {/* Program List or Empty State */}
-      {loading ? (
-        <div className="flex flex-col items-center justify-center py-20 text-muted-foreground gap-3">
-          <Loader2 className="w-8 h-8 animate-spin text-primary" />
-          <p className="text-xs">Loading programs...</p>
-        </div>
-      ) : programs.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {programs.map((program) => (
-            <div 
-              key={program.id}
-              className="bg-card border border-border rounded-2xl p-6 space-y-4 hover:border-primary/50 transition-all shadow-xs"
-            >
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20">
-                  <Award className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-base text-foreground">{program.title}</h3>
-                  <p className="text-[11px] text-muted-foreground uppercase tracking-wider font-semibold">
-                    {program.published ? "Active Program" : "Draft"}
-                  </p>
-                </div>
+    <div>
+      <PageHeader title="Programs" description="Bundle courses into ordered learning paths." actions={isStaff ? <Link href="/programs/new" className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"><Plus className="h-4 w-4" aria-hidden /> New program</Link> : null} />
+      <FormError error={toggle.error} />
+      <QueryState query={query} isEmpty={programs.length === 0} empty={<EmptyState icon={<Layers className="h-8 w-8" />} title="No programs yet" description={isStaff ? "Create a program to group related courses into a path." : "No programs have been published yet."} action={isStaff ? <Link href="/programs/new" className="text-sm font-medium text-primary hover:underline">Create a program</Link> : undefined} />}>
+        <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {programs.map((p) => (
+            <li key={p.id} className="flex flex-col rounded-xl border border-border bg-card p-5">
+              <div className="mb-2 flex items-start justify-between gap-2">
+                <h2 className="font-semibold">{isStaff ? <Link href={`/programs/${p.id}`} className="hover:underline">{p.title}</Link> : p.title}</h2>
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${p.published ? "bg-green-500/10 text-green-600" : "bg-amber-500/10 text-amber-600"}`}>{p.published ? "Published" : "Draft"}</span>
               </div>
-
-              <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
-                {program.description || "No description provided."}
-              </p>
-            </div>
+              <p className="line-clamp-2 flex-1 text-sm text-muted-foreground">{p.description || "No description."}</p>
+              <p className="mt-3 text-xs text-muted-foreground">{p.courses?.length ?? 0} course{(p.courses?.length ?? 0) === 1 ? "" : "s"}</p>
+              {isStaff ? (
+                <div className="mt-4 flex gap-2">
+                  <Link href={`/programs/${p.id}`} className="flex-1 rounded-lg border border-border px-3 py-1.5 text-center text-xs font-medium hover:bg-accent">Edit</Link>
+                  <button type="button" disabled={toggle.isPending} onClick={() => toggle.mutate(p)} className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50">{p.published ? "Unpublish" : "Publish"}</button>
+                  <button type="button" aria-label={`Delete program ${p.title}`} onClick={() => setToDelete(p)} className="rounded-lg p-2 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" aria-hidden /></button>
+                </div>
+              ) : null}
+            </li>
           ))}
-        </div>
-      ) : (
-        <div className="flex items-center justify-center pt-12">
-          <div className="w-full max-w-[600px] bg-card border border-border border-dashed rounded-2xl p-12 flex flex-col items-center text-center shadow-sm space-y-4">
-            <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center border border-primary/20 text-primary">
-              <CheckSquare className="w-6 h-6" />
-            </div>
-            <div>
-              <h2 className="text-lg font-semibold mb-1">No Programs Created Yet</h2>
-              <p className="text-xs text-muted-foreground max-w-[320px] leading-relaxed">
-                Create your first multi-course certification or compliance program for your students.
-              </p>
-            </div>
-            <Button asChild className="gap-2">
-              <Link href="/programs/new">
-                <Plus className="w-4 h-4" /> New Program
-              </Link>
-            </Button>
-          </div>
-        </div>
-      )}
+        </ul>
+      </QueryState>
+      <ConfirmDialog open={toDelete !== null} onOpenChange={(o) => !o && setToDelete(null)} title={`Delete program "${toDelete?.title ?? ""}"?`} description="The courses inside it are not deleted." pending={del.isPending} error={del.error} onConfirm={() => toDelete && del.mutate(toDelete)} />
     </div>
   )
 }

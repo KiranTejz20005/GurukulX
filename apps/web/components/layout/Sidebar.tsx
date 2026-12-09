@@ -4,9 +4,13 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { 
-  Home, LayoutDashboard, BarChart2, Settings as SettingsIcon, BookOpen, Layers, ImageIcon, Tags, Grid, MessageSquare, Users, Zap, ChevronDown, ChevronRight, Code, Workflow 
+  Home, LayoutDashboard, BarChart2, Settings as SettingsIcon, BookOpen, Layers, ImageIcon, Tags, Grid, MessageSquare, Users, Zap, ChevronDown, ChevronRight, Code, Workflow,
+  GraduationCap,
 } from "lucide-react"
 import { EarlyAdopterCard } from "@/components/layout/EarlyAdopterCard"
+import { useAuth } from "@/providers/AuthProvider"
+import { filterByRole } from "@/lib/nav"
+import type { Role } from "@/lib/auth-types"
 import { UserNavPopover } from "@/components/layout/UserNavPopover"
 
 import {
@@ -27,47 +31,61 @@ import {
 } from "@/components/ui/sidebar"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 
-const NAV_GROUPS = [
+interface NavItem {
+  label: string
+  icon: React.ComponentType
+  href: string
+  minRole?: Role
+  subItems?: { label: string; href: string; minRole?: Role }[]
+}
+interface NavGroup {
+  title?: string
+  items: NavItem[]
+}
+
+export const NAV_GROUPS: NavGroup[] = [
   {
     title: "Home",
     items: [
       { label: "Home", icon: Home, href: "/" },
-      { label: "Dashboard", icon: LayoutDashboard, href: "/dashboard" },
+      { label: "Dashboard", icon: LayoutDashboard, href: "/dashboard", minRole: "INSTRUCTOR" },
       { 
         label: "Stats", 
         icon: BarChart2, 
         href: "/stats",
+        minRole: "INSTRUCTOR",
         subItems: [
           { label: "Analytics", href: "/stats/analytics" },
           { label: "Compliance", href: "/stats/compliance" }
         ]
       },
-      { label: "Setup", icon: SettingsIcon, href: "/setup" },
+      { label: "Setup", icon: SettingsIcon, href: "/setup", minRole: "INSTRUCTOR" },
     ]
   },
   {
     title: "Content",
     items: [
+      { label: "My learning", icon: GraduationCap, href: "/learn" },
       { label: "Courses", icon: BookOpen, href: "/courses" },
-      { label: "Programs", icon: Layers, href: "/programs" },
-      { label: "Media", icon: ImageIcon, href: "/media" },
-      { label: "Tags", icon: Tags, href: "/tags" },
-      { label: "Widgets", icon: Grid, href: "/widgets" },
+      { label: "Programs", icon: Layers, href: "/programs", minRole: "INSTRUCTOR" },
+      { label: "Media", icon: ImageIcon, href: "/media", minRole: "INSTRUCTOR" },
+      { label: "Tags", icon: Tags, href: "/tags", minRole: "INSTRUCTOR" },
+      { label: "Widgets", icon: Grid, href: "/widgets", minRole: "INSTRUCTOR" },
     ]
   },
   {
     title: "People",
     items: [
       { label: "Community", icon: MessageSquare, href: "/community" },
-      { label: "Audience", icon: Users, href: "/audience" },
+      { label: "Audience", icon: Users, href: "/audience", minRole: "INSTRUCTOR" },
     ]
   },
   {
     title: "Automation",
     items: [
-      { label: "MCP", icon: Zap, href: "/mcp" },
-      { label: "API", icon: Code, href: "/api-settings" },
-      { label: "Zapier", icon: Workflow, href: "/zapier" },
+      { label: "MCP", icon: Zap, href: "/mcp", minRole: "ADMIN" },
+      { label: "API", icon: Code, href: "/api-settings", minRole: "ADMIN" },
+      { label: "Zapier", icon: Workflow, href: "/zapier", minRole: "ADMIN" },
     ]
   },
   {
@@ -76,6 +94,7 @@ const NAV_GROUPS = [
         label: "Settings", 
         icon: SettingsIcon, 
         href: "/settings",
+        minRole: "ADMIN",
         subItems: [
           { label: "General", href: "/settings/general" },
           { label: "Billing", href: "/settings/billing" }
@@ -87,6 +106,9 @@ const NAV_GROUPS = [
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname()
+  const { role, workspaces, workspaceId } = useAuth()
+  const workspaceName = workspaces.find((w) => w.workspaceId === workspaceId)?.name
+  const groups = NAV_GROUPS.map((g) => ({ ...g, items: filterByRole(g.items, role) })).filter((g) => g.items.length > 0)
 
   return (
     <Sidebar collapsible="icon" {...props}>
@@ -96,7 +118,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             <span className="w-3 h-3 bg-white rounded-sm" />
           </div>
           <div className="flex items-center gap-2 group-data-[collapsible=icon]:hidden">
-            <span className="font-semibold text-sm truncate text-foreground">GurukulX</span>
+            <span className="font-semibold text-sm truncate text-foreground">{workspaceName ?? "GurukulX"}</span>
             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border/80">
               Free
             </span>
@@ -105,7 +127,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       </SidebarHeader>
 
       <SidebarContent>
-        {NAV_GROUPS.map((group, groupIdx) => {
+        {groups.map((group, groupIdx) => {
           const menuContent = (
             <SidebarMenu>
               {group.items.map((item) => {
