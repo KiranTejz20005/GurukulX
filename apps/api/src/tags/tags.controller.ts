@@ -1,108 +1,118 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, Headers, Request } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Put,
+  Query,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { TagsService } from './tags.service';
+import {
+  CreateTagDto,
+  CreateTagGroupDto,
+  ListTagsQueryDto,
+  UpdateTagDto,
+  UpdateTagGroupDto,
+} from './dto/tags.dto';
+import { PageQueryDto } from '../common/lms/page';
+import { Roles, WorkspaceId } from '../auth/decorators';
 
 @Controller('tags')
 export class TagsController {
-  constructor(private tagsService: TagsService) {}
+  constructor(private tags: TagsService) {}
 
-  private resolveWorkspaceId(headers: Record<string, string>, req: any): string {
-    return headers['x-workspace-id'] || req.user?.workspaceId || 'dev-workspace-123';
-  }
-
-  // Tag Groups
+  // ---- tag groups (declared before ':id' routes)
   @Get('groups')
-  async getGroups(@Headers() headers: Record<string, string>, @Request() req: any) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.getGroups(workspaceId);
+  async getGroups(
+    @WorkspaceId() ws: string,
+    @Query() q: PageQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { items, total } = await this.tags.getGroups(ws, q);
+    res.setHeader('X-Total-Count', String(total));
+    return items;
   }
 
   @Post('groups')
-  async createGroup(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Body() body: { name: string; description?: string; selectionMode?: string },
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.createGroup(workspaceId, body);
+  @Roles('INSTRUCTOR')
+  createGroup(@WorkspaceId() ws: string, @Body() dto: CreateTagGroupDto) {
+    return this.tags.createGroup(ws, dto);
   }
 
   @Put('groups/:id')
-  async updateGroup(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
+  @Roles('INSTRUCTOR')
+  updateGroup(
+    @WorkspaceId() ws: string,
     @Param('id') id: string,
-    @Body() body: { name?: string; description?: string; selectionMode?: string },
+    @Body() dto: UpdateTagGroupDto,
   ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.updateGroup(id, workspaceId, body);
+    return this.tags.updateGroup(id, ws, dto);
   }
 
   @Delete('groups/:id')
-  async deleteGroup(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Param('id') id: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.deleteGroup(id, workspaceId);
+  @Roles('INSTRUCTOR')
+  deleteGroup(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.tags.deleteGroup(id, ws);
   }
 
-  // Tags
-  @Get()
-  async getTags(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Query('groupId') groupId?: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.getTags(workspaceId, groupId);
-  }
-
-  @Post()
-  async createTag(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Body() body: { name: string; color?: string; description?: string; groupId?: string },
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.createTag(workspaceId, body);
-  }
-
-  @Put(':id')
-  async updateTag(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Param('id') id: string,
-    @Body() body: { name?: string; color?: string; description?: string; groupId?: string },
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.updateTag(id, workspaceId, body);
-  }
-
-  @Delete(':id')
-  async deleteTag(
-    @Headers() headers: Record<string, string>,
-    @Request() req: any,
-    @Param('id') id: string,
-  ) {
-    const workspaceId = this.resolveWorkspaceId(headers, req);
-    return this.tagsService.deleteTag(id, workspaceId);
-  }
-
-  // Course Tagging
+  // ---- course tagging
   @Post('courses/:courseId/tags/:tagId')
-  async assignTag(
+  @Roles('INSTRUCTOR')
+  @HttpCode(200)
+  assign(
+    @WorkspaceId() ws: string,
     @Param('courseId') courseId: string,
     @Param('tagId') tagId: string,
   ) {
-    return this.tagsService.assignTagToCourse(courseId, tagId);
+    return this.tags.assignTagToCourse(ws, courseId, tagId);
   }
 
   @Delete('courses/:courseId/tags/:tagId')
-  async removeTag(
+  @Roles('INSTRUCTOR')
+  unassign(
+    @WorkspaceId() ws: string,
     @Param('courseId') courseId: string,
     @Param('tagId') tagId: string,
   ) {
-    return this.tagsService.removeTagFromCourse(courseId, tagId);
+    return this.tags.removeTagFromCourse(ws, courseId, tagId);
+  }
+
+  // ---- tags
+  @Get()
+  async getTags(
+    @WorkspaceId() ws: string,
+    @Query() q: ListTagsQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { items, total } = await this.tags.getTags(ws, q);
+    res.setHeader('X-Total-Count', String(total));
+    return items;
+  }
+
+  @Post()
+  @Roles('INSTRUCTOR')
+  createTag(@WorkspaceId() ws: string, @Body() dto: CreateTagDto) {
+    return this.tags.createTag(ws, dto);
+  }
+
+  @Put(':id')
+  @Roles('INSTRUCTOR')
+  updateTag(
+    @WorkspaceId() ws: string,
+    @Param('id') id: string,
+    @Body() dto: UpdateTagDto,
+  ) {
+    return this.tags.updateTag(id, ws, dto);
+  }
+
+  @Delete(':id')
+  @Roles('INSTRUCTOR')
+  deleteTag(@WorkspaceId() ws: string, @Param('id') id: string) {
+    return this.tags.deleteTag(id, ws);
   }
 }
