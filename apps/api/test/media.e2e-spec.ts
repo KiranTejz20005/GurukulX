@@ -287,4 +287,44 @@ d('media (real Postgres + real MinIO)', () => {
   it('requires authentication', async () => {
     await request(srv()).get('/media').expect(401);
   });
+
+  describe('quota and size limits', () => {
+    const previous = process.env.MEDIA_WORKSPACE_LIMIT_BYTES;
+    afterEach(() => {
+      if (previous === undefined) delete process.env.MEDIA_WORKSPACE_LIMIT_BYTES;
+      else process.env.MEDIA_WORKSPACE_LIMIT_BYTES = previous;
+    });
+
+    const reserve = (t: TestTenant, size: number) =>
+      request(srv())
+        .post('/media/upload-url')
+        .set(auth(t))
+        .send({ filename: 'clip.mp4', mimeType: 'video/mp4', size });
+
+    it('concurrent reservations cannot exceed the workspace quota', async () => {
+      const C = await signupTenant(app, 'mQ');
+      process.env.MEDIA_WORKSPACE_LIMIT_BYTES = '1500';
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () => reserve(C, 1000)),
+      );
+      expect(results.filter((r) => r.status === 201)).toHaveLength(1);
+      expect(results.filter((r) => r.status === 413)).toHaveLength(7);
+      expect(
+        await prisma.media.count({ where: { workspaceId: C.workspaceId } }),
+      ).toBe(1);
+    });
+
+    it('records objects larger than 2 GiB', async () => {
+      const D = await signupTenant(app, 'mL');
+      const size = 3 * 1024 ** 3;
+      process.env.MEDIA_WORKSPACE_LIMIT_BYTES = String(10 * 1024 ** 3);
+      const res = await reserve(D, size).expect(201);
+      expect(res.body.media.size).toBe(size);
+      const stats = await request(srv())
+        .get('/media/storage')
+        .set(auth(D))
+        .expect(200);
+      expect(stats.body.totalBytes).toBe(size);
+    });
+  });
 });

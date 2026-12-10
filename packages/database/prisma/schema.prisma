@@ -319,7 +319,7 @@ model Media {
   storageKey  String?  @unique // object key in S3/R2 bucket
   filename    String
   mimeType    String
-  size        Int
+  size        BigInt
   status      String   @default("READY") // PENDING | READY | FAILED
   uploadedById String?
   createdAt   DateTime @default(now())

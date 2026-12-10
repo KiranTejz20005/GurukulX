@@ -10,8 +10,8 @@ export function parseQuestions(
   raw: string | null | undefined,
 ): StoredQuestion[] {
   try {
-    const v = JSON.parse(raw || '[]');
-    return Array.isArray(v) ? v : [];
+    const v: unknown = JSON.parse(raw || '[]');
+    return Array.isArray(v) ? (v as StoredQuestion[]) : [];
   } catch {
     return [];
   }

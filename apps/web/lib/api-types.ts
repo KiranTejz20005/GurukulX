@@ -162,3 +162,132 @@ export interface ApiKeyCreated extends ApiKeyRecord {
   /** Full secret; returned exactly once at creation. */
   key: string;
 }
+
+export interface Branding {
+  displayName?: string;
+  tagline?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
+  logoUrl?: string;
+  faviconUrl?: string;
+  fontFamily?: string;
+}
+
+export interface CurrentWorkspace {
+  id?: string;
+  name: string;
+  slug: string;
+  customDomain?: string | null;
+  branding?: Branding | null;
+}
+
+export interface PublicOrg {
+  name: string;
+  slug: string;
+  branding: Branding | null;
+  courseCount: number;
+}
+
+export interface OutlineLessonRow {
+  id: string;
+  title: string;
+  type: string;
+  order: number;
+  isPreview?: boolean;
+  content?: string;
+  videoUrl?: string;
+  completed?: boolean;
+}
+
+export interface OutlineModuleRow {
+  id: string;
+  title: string;
+  order: number;
+  lessons: OutlineLessonRow[];
+}
+
+/** `GET /public/workspaces/:slug/courses/:idOrSlug` */
+export interface PublicCourseDetail {
+  id: string;
+  slug?: string;
+  title: string;
+  description?: string | null;
+  type?: string;
+  thumbnail?: string | null;
+  instructor?: { name?: string | null } | null;
+  modules: OutlineModuleRow[];
+}
+
+/** `GET /enrollments/me/:courseId` */
+export interface MyCourseDetail {
+  enrollment?: { progress?: number } | null;
+  modules?: OutlineModuleRow[];
+  resume?: { nextLesson?: { id: string } | null } | null;
+}
+
+export interface DashStats {
+  numberOfCourses?: number;
+  totalStudents?: number;
+  certificatesIssued?: number;
+  topCourses?: Array<{ id: string; title: string; enrollments: number }>;
+}
+
+export interface LoginActivityDay {
+  day: string;
+  count: number;
+  percentage: number;
+}
+
+export interface RecentCertification {
+  id: string;
+  certificateNumber: string;
+  issuedAt: string;
+  user: { name?: string; email: string };
+  course: { title: string };
+}
+
+export interface StorageStats {
+  totalBytes?: number;
+  limitBytes?: number;
+}
+
+export interface SetupProgress {
+  steps?: Array<{ id: string; completed: boolean }>;
+  completedCount?: number;
+  totalCount?: number;
+  percentage?: number;
+}
+
+export interface LandingStatsResponse {
+  totals?: Record<string, number>;
+  sparkline?: unknown[];
+}
+
+export interface CourseFunnelResponse {
+  steps?: unknown[];
+}
+
+export interface StatsAnalytics {
+  summary?: { totalLearners?: number };
+}
+
+export interface WidgetEmbed {
+  name?: string;
+  organization?: string;
+  organizationSlug?: string;
+  theme?: string;
+  layout?: string;
+  primaryColor?: string;
+  courses?: Array<{ id: string; slug?: string; title: string; description?: string | null; thumbnail?: string | null }>;
+}
+
+export interface CoursePerson {
+  id?: string;
+  userId?: string;
+  progress?: number;
+  enrolledAt?: string;
+  completedAt?: string | null;
+  user?: { id?: string; name?: string | null; email?: string };
+  name?: string | null;
+  email?: string;
+}

@@ -82,12 +82,11 @@ export class AuthService {
     });
     const memberships = await this.memberships(user.id);
     const active = memberships.find((m) => m.workspaceId === workspaceId);
+    const exp = this.jwt.decode<{ exp?: number } | null>(accessToken)?.exp;
     return {
       accessToken,
       refreshToken,
-      expiresIn: this.jwt.decode(accessToken)?.exp
-        ? this.jwt.decode(accessToken).exp - Math.floor(Date.now() / 1000)
-        : 900,
+      expiresIn: exp ? exp - Math.floor(Date.now() / 1000) : 900,
       user: { id: user.id, email: user.email, name: user.name },
       workspaceId,
       role: active?.role,

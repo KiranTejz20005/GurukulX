@@ -115,8 +115,12 @@ export class StorageService {
         new HeadObjectCommand({ Bucket: bucket, Key: key }),
       );
       return { size: Number(r.ContentLength ?? 0), contentType: r.ContentType };
-    } catch (e: any) {
-      if (e?.name === 'NotFound' || e?.$metadata?.httpStatusCode === 404)
+    } catch (e: unknown) {
+      const err = e as {
+        name?: string;
+        $metadata?: { httpStatusCode?: number };
+      };
+      if (err?.name === 'NotFound' || err?.$metadata?.httpStatusCode === 404)
         return null;
       throw e;
     }

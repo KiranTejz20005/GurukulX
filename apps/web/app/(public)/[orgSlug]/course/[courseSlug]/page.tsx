@@ -32,6 +32,7 @@ export default function CourseDetailsPage({ params }: { params: Promise<{ orgSlu
   if (course.isError) return <div className="mx-auto w-full max-w-5xl p-8"><ErrorState error={course.error} onRetry={() => void course.refetch()} /></div>
 
   const c = course.data
+  if (!c) return null
   const completed = new Map<string, boolean>()
   for (const m of (mine.data?.modules ?? []) as OutlineModule[]) for (const l of m.lessons) completed.set(l.id, Boolean(l.completed))
   const modules: OutlineModule[] = [...(c.modules ?? [])].sort((a: OutlineModule, b: OutlineModule) => a.order - b.order)

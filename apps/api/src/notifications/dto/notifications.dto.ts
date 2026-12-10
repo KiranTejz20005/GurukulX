@@ -4,7 +4,7 @@ import { PageQueryDto } from '../../common/admin-pagination';
 
 export class NotificationsQueryDto extends PageQueryDto {
   @IsOptional()
-  @Transform(({ value }) =>
+  @Transform(({ value }: { value: unknown }) =>
     value === 'true' || value === true
       ? true
       : value === 'false' || value === false

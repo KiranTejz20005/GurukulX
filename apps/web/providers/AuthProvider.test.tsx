@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor, act } from '@testing-library/react'
-import { clearSession, getRefreshToken } from '@/lib/session'
-import { REFRESH_KEY } from '@/lib/session'
+import { clearSession, hasSessionMarker } from '@/lib/session'
 import { useAuth } from './AuthProvider'
 import { fakeHttp, renderWithProviders, tokenResponse } from '@/test/helpers'
 
@@ -27,30 +26,31 @@ beforeEach(() => {
 })
 
 describe('AuthProvider', () => {
-  it('is unauthenticated without a refresh token', async () => {
+  it('is unauthenticated without a session marker', async () => {
     fakeHttp(() => ({ status: 500 }))
     renderWithProviders(<Probe />)
     await waitFor(() => expect(screen.getByTestId('s')).toHaveTextContent('unauthenticated:-'))
   })
 
-  it('restores the session from a stored refresh token', async () => {
-    localStorage.setItem(REFRESH_KEY, 'stored')
+  it('restores the session from the refresh cookie', async () => {
+    document.cookie = 'gx_auth=1; Path=/'
     const calls = fakeHttp(() => ({ status: 200, data: tokenResponse({ role: 'INSTRUCTOR' }) }))
     renderWithProviders(<Probe />)
     await waitFor(() => expect(screen.getByTestId('s')).toHaveTextContent('authenticated:INSTRUCTOR'))
-    expect(JSON.parse(calls[0]!.data)).toEqual({ refreshToken: 'stored' })
+    expect(JSON.parse(calls[0]!.data)).toEqual({})
+    expect(calls[0]!.withCredentials).toBe(true)
   })
 
-  it('drops an invalid stored refresh token', async () => {
-    localStorage.setItem(REFRESH_KEY, 'bad')
+  it('drops a session whose refresh cookie is rejected', async () => {
+    document.cookie = 'gx_auth=1; Path=/'
     fakeHttp(() => ({ status: 401, data: {} }))
     renderWithProviders(<Probe />)
     await waitFor(() => expect(screen.getByTestId('s')).toHaveTextContent('unauthenticated'))
-    expect(getRefreshToken()).toBeNull()
+    expect(hasSessionMarker()).toBe(false)
   })
 
   it('logout revokes server-side, clears state and goes to /login', async () => {
-    localStorage.setItem(REFRESH_KEY, 'stored')
+    document.cookie = 'gx_auth=1; Path=/'
     const calls = fakeHttp(() => ({ status: 200, data: tokenResponse() }))
     renderWithProviders(<Probe />)
     await waitFor(() => expect(screen.getByTestId('s')).toHaveTextContent('authenticated'))

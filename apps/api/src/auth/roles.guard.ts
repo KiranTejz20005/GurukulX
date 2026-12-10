@@ -20,7 +20,7 @@ export class RolesGuard implements CanActivate {
     ]);
     if (!required || required.length === 0) return true;
 
-    const user: AuthUser | undefined = context.switchToHttp().getRequest().user;
+    const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
     if (!user) throw new ForbiddenException('Authentication required');
     if (user.role === 'ADMIN' || required.includes(user.role)) return true;
     throw new ForbiddenException(`Requires role ${required.join(' or ')}`);

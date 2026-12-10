@@ -39,7 +39,7 @@ export class IngestEventBatchDto {
 
   /** Public slug of the workspace the events belong to. Optional when every event carries a courseId. */
   @IsOptional()
-  @Transform(({ value }) =>
+  @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toLowerCase() : value,
   )
   @Matches(/^[a-z0-9-]{3,40}$/)

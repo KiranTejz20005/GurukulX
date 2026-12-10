@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { apiClient, setSessionEndHandler } from './http'
-import { applyTokenResponse, clearSession, getAccessToken, getRefreshToken } from './session'
+import { applyTokenResponse, clearSession, getAccessToken, hasSessionMarker } from './session'
 import { fakeHttp, tokenResponse } from '@/test/helpers'
 
 beforeEach(() => {
@@ -25,7 +25,7 @@ describe('http interceptors', () => {
     const calls = fakeHttp((c) => {
       if (c.url === '/auth/refresh') {
         refreshes++
-        return { status: 200, data: tokenResponse({ accessToken: 'access-2', refreshToken: 'refresh-2' }) }
+        return { status: 200, data: tokenResponse({ accessToken: 'access-2' }) }
       }
       return c.headers.get('Authorization') === 'Bearer access-2'
         ? { status: 200, data: { ok: true } }
@@ -36,7 +36,8 @@ describe('http interceptors', () => {
     expect(refreshes).toBe(1)
     expect(calls.filter((c) => c.url !== '/auth/refresh')).toHaveLength(6)
     expect(getAccessToken()).toBe('access-2')
-    expect(getRefreshToken()).toBe('refresh-2')
+    expect(calls.find((c) => c.url === '/auth/refresh')!.withCredentials).toBe(true)
+    expect(localStorage.length).toBe(0)
   })
 
   it('clears the session and signals expiry when refresh fails', async () => {
@@ -47,7 +48,7 @@ describe('http interceptors', () => {
     await expect(apiClient.get('/courses')).rejects.toBeTruthy()
     expect(onEnd).toHaveBeenCalledWith('expired')
     expect(getAccessToken()).toBeNull()
-    expect(getRefreshToken()).toBeNull()
+    expect(hasSessionMarker()).toBe(false)
   })
 
   it('does not retry a request more than once', async () => {

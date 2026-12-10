@@ -26,8 +26,8 @@ export function slugify(base: string): string {
 function parseBranding(raw: string | null): Record<string, unknown> | null {
   if (!raw) return null;
   try {
-    const v = JSON.parse(raw);
-    return v && typeof v === 'object' ? v : null;
+    const v: unknown = JSON.parse(raw);
+    return v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
   } catch {
     return null;
   }

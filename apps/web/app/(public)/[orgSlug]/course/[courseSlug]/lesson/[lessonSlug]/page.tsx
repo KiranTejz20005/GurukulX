@@ -27,6 +27,7 @@ export default function LessonPage({ params }: { params: Promise<{ orgSlug: stri
   if (course.isError) return <div className="mx-auto w-full max-w-5xl p-8"><ErrorState error={course.error} onRetry={() => void course.refetch()} /></div>
 
   const c = course.data
+  if (!c) return null
   const slug: string = c.slug ?? courseSlug
   const outlineSrc: M[] = (enrolled ? mine.data?.modules : c.modules) ?? []
   const modules = [...outlineSrc].sort((a, b) => a.order - b.order)
@@ -38,7 +39,7 @@ export default function LessonPage({ params }: { params: Promise<{ orgSlug: stri
 
   let body: React.ReactNode
   if (enrolled) {
-    body = lessonQ.isLoading ? <ListSkeleton rows={3} label="Loading lesson" /> : lessonQ.isError ? <ErrorState error={lessonQ.error} onRetry={() => void lessonQ.refetch()} /> : <LessonPlayer key={lessonId} lesson={lessonQ.data} />
+    body = lessonQ.isLoading ? <ListSkeleton rows={3} label="Loading lesson" /> : lessonQ.isError ? <ErrorState error={lessonQ.error} onRetry={() => void lessonQ.refetch()} /> : lessonQ.data ? <LessonPlayer key={lessonId} lesson={lessonQ.data} /> : null
   } else if (mine.isLoading && isActiveWorkspace) {
     body = <ListSkeleton rows={3} label="Loading lesson" />
   } else if (previewLesson) {

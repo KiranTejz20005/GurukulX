@@ -74,7 +74,7 @@ services:
   # ---- optional integrations (profile: integrations) ----------------------
   minio:
     profiles: [integrations]
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     command: server /data --console-address ":9001"
     restart: unless-stopped
     environment:

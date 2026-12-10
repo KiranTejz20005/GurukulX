@@ -160,3 +160,38 @@ The README describes features as complete that are stubs or absent: JWT auth, Cl
 ## 6. Scope and limitations
 
 This audit is based on reading the source and config only. Not covered: runtime behaviour, UI verification, dependency vulnerability scanning (`npm audit`), the full contents of every service and page (about 20 dashboard pages were checked by structure, not line by line), and the seed script. A follow-up pass should run the app with real auth in place and add automated cross-tenant tests.
+
+---
+
+## 8. Follow-up on `chore/production-hardening`
+
+This section supersedes section 7 where they differ.
+
+### 8.1 Verified by running (Docker, PostgreSQL, Mailpit, MinIO)
+
+| Check | Result |
+|---|---|
+| API integration suites | 21 suites, 140 tests passed |
+| API unit tests | 24 passed |
+| Web tests (vitest) | 67 passed |
+| Playwright | 17 passed |
+| `docker compose up --build` | db, api and web healthy; signup sets the refresh cookie |
+| Types, build, lint | pass; lint has 0 errors |
+
+### 8.2 Fixed
+
+- Media quota check is now atomic (a test with 8 concurrent uploads failed before the fix), and `Media.size` is `BigInt`; single presigned uploads are allowed up to 5 GiB.
+- Browser refresh tokens are `httpOnly` cookies. The web app and API must be on the same site. Users signed in before this change must sign in again.
+- `no-unsafe-*` and `no-explicit-any` are errors in API `src`; no `any` remains in web code.
+- The inline script in `app/layout.tsx` and the upgrade prompt advertising non-existent pricing and features were removed.
+- `minio/minio` could no longer be pulled; compose and CI use `cgr.dev/chainguard/minio`.
+- The API image failed to start when built on Windows (CRLF entrypoint).
+- Analytics ingestion already had its own limit (60 requests per minute per IP); no change needed.
+
+### 8.3 Still open
+
+- No email verification on signup (needs a decision: block sign-in until verified, or only remind).
+- 1152 `no-unsafe-*` warnings remain in API integration tests.
+- The single vitest failure seen earlier was never reproduced.
+- Forum reply UI, free-preview checkbox, drag-and-drop and colour contrast are not browser-tested.
+- The GitHub Actions workflow has not run.

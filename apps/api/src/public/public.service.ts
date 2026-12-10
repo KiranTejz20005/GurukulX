@@ -193,10 +193,10 @@ export class PublicService {
   }
 }
 
-function parseBranding(raw: string | null) {
+function parseBranding(raw: string | null): Record<string, unknown> | null {
   if (!raw) return null;
   try {
-    return JSON.parse(raw);
+    return JSON.parse(raw) as Record<string, unknown>;
   } catch {
     return null;
   }

@@ -9,7 +9,6 @@ vi.mock('@/providers/AuthProvider', () => ({
 }))
 vi.mock('next/navigation', () => ({ usePathname: () => '/courses', useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/components/layout/UserNavPopover', () => ({ UserNavPopover: () => null }))
-vi.mock('@/components/layout/EarlyAdopterCard', () => ({ EarlyAdopterCard: () => null }))
 
 describe('role helpers', () => {
   it('orders roles', () => {

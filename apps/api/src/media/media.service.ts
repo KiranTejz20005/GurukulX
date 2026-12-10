@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
@@ -29,7 +30,7 @@ type MediaRow = {
   storageKey: string | null;
   filename: string;
   mimeType: string;
-  size: number;
+  size: bigint;
   status: string;
   uploadedById: string | null;
   createdAt: Date;
@@ -90,7 +91,7 @@ export class MediaService {
       id: m.id,
       filename: m.filename,
       mimeType: m.mimeType,
-      size: m.size,
+      size: Number(m.size),
       status: m.status,
       url: m.url,
       uploadedById: m.uploadedById,
@@ -98,19 +99,32 @@ export class MediaService {
     };
   }
 
-  private async usedBytes(workspaceId: string): Promise<number> {
-    const agg = await this.prisma.media.aggregate({
-      where: { workspaceId, status: { in: ['READY', 'PENDING'] } },
-      _sum: { size: true },
-    });
-    return Number(agg._sum.size ?? 0);
-  }
-
-  private async assertQuota(workspaceId: string, incoming: number) {
-    const used = await this.usedBytes(workspaceId);
-    if (used + incoming > workspaceLimitBytes()) {
-      throw new PayloadTooLargeException('Workspace storage quota exceeded');
-    }
+  /**
+   * Creates the media row only if it fits the workspace quota. The per-workspace advisory lock makes
+   * check and insert atomic, so concurrent uploads cannot both claim the same free space.
+   */
+  private reserve(data: Prisma.MediaUncheckedCreateInput) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${data.workspaceId}))`;
+        const agg = await tx.media.aggregate({
+          where: {
+            workspaceId: data.workspaceId,
+            status: { in: ['READY', 'PENDING'] },
+          },
+          _sum: { size: true },
+        });
+        const used = Number(agg._sum.size ?? 0);
+        if (used + Number(data.size) > workspaceLimitBytes()) {
+          throw new PayloadTooLargeException(
+            'Workspace storage quota exceeded',
+          );
+        }
+        return tx.media.create({ data });
+        // Uploads to one workspace queue on the lock, so allow more than the 2s default to get a turn.
+      },
+      { maxWait: 15_000, timeout: 15_000 },
+    );
   }
 
   /** Lazily drops PENDING/FAILED rows older than 1h (and their objects) for this workspace. */
@@ -150,30 +164,36 @@ export class MediaService {
     this.assertMime(file.mimetype);
     if (file.size > maxUploadBytes())
       throw new PayloadTooLargeException('File too large');
-    await this.assertQuota(workspaceId, file.size);
-
     const key = this.buildKey(workspaceId, file.originalname);
+    const pending = await this.reserve({
+      workspaceId,
+      storageKey: key,
+      filename: sanitizeFilename(file.originalname),
+      mimeType: file.mimetype,
+      size: file.size,
+      status: 'PENDING',
+      uploadedById: userId,
+    });
+    const release = () =>
+      this.prisma.media.deleteMany({
+        where: { id: pending.id, workspaceId },
+      });
     try {
       await this.storage.put(key, file.buffer, file.mimetype);
     } catch (e) {
+      await release();
       this.logger.error(`Upload to storage failed: ${(e as Error).message}`);
       throw new BadGatewayException('Failed to store file');
     }
     try {
-      const row = await this.prisma.media.create({
-        data: {
-          workspaceId,
-          storageKey: key,
-          filename: sanitizeFilename(file.originalname),
-          mimeType: file.mimetype,
-          size: file.size,
-          status: 'READY',
-          uploadedById: userId,
-        },
+      const row = await this.prisma.media.update({
+        where: { id: pending.id },
+        data: { status: 'READY' },
       });
       return this.present(row);
     } catch (e) {
       await this.storage.delete(key).catch(() => undefined);
+      await release().catch(() => undefined);
       throw e;
     }
   }
@@ -188,19 +208,16 @@ export class MediaService {
     if (dto.size > maxPresignedBytes())
       throw new PayloadTooLargeException('File too large');
     await this.cleanupStale(workspaceId);
-    await this.assertQuota(workspaceId, dto.size);
 
     const key = this.buildKey(workspaceId, dto.filename);
-    const row = await this.prisma.media.create({
-      data: {
-        workspaceId,
-        storageKey: key,
-        filename: sanitizeFilename(dto.filename),
-        mimeType: dto.mimeType.toLowerCase(),
-        size: dto.size,
-        status: 'PENDING',
-        uploadedById: userId,
-      },
+    const row = await this.reserve({
+      workspaceId,
+      storageKey: key,
+      filename: sanitizeFilename(dto.filename),
+      mimeType: dto.mimeType.toLowerCase(),
+      size: dto.size,
+      status: 'PENDING',
+      uploadedById: userId,
     });
     const uploadUrl = await this.storage.getSignedUploadUrl(
       key,
@@ -229,7 +246,7 @@ export class MediaService {
         `Upload is ${row.status}; start a new upload`,
       );
 
-    let head;
+    let head: Awaited<ReturnType<StorageService['head']>>;
     try {
       head = await this.storage.head(row.storageKey);
     } catch {
@@ -237,7 +254,7 @@ export class MediaService {
     }
     if (!head)
       throw new BadRequestException('Object has not been uploaded yet');
-    if (head.size !== row.size) {
+    if (head.size !== Number(row.size)) {
       await this.storage.delete(row.storageKey).catch(() => undefined);
       await this.prisma.media.updateMany({
         where: { id, workspaceId },
@@ -261,7 +278,7 @@ export class MediaService {
     const page = q.page ?? 1;
     const pageSize = q.pageSize ?? 20;
     await this.cleanupStale(workspaceId);
-    const where: any = { workspaceId, status: 'READY' };
+    const where: Prisma.MediaWhereInput = { workspaceId, status: 'READY' };
     switch (q.type) {
       case 'image':
         where.mimeType = { startsWith: 'image/' };

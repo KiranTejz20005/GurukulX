@@ -19,7 +19,7 @@ export interface PlayerLesson {
   assignment?: { id: string; prompt: string; mySubmission?: { content: string; grade?: number | null } | null } | null
 }
 
-interface Outcome { percentage?: number; passed?: boolean; passingScore?: number; courseCompleted?: boolean; certificate?: { certificateNumber?: string } | null }
+export interface Outcome { percentage?: number; passed?: boolean; passingScore?: number; courseCompleted?: boolean; certificate?: { certificateNumber?: string } | null }
 
 const isDirectVideo = (u: string) => /\.(mp4|webm)(\?|$)/i.test(u)
 

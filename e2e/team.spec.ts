@@ -27,8 +27,6 @@ test.describe('workspace and team', () => {
     // UI: a user with two workspaces gets to choose one at sign-in and sees the switcher afterwards
     await context.clearCookies();
     await page.goto('/login');
-    await page.evaluate(() => localStorage.clear());
-    await page.goto('/login');
     await page.getByLabel('Email').fill(t.email);
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await page.getByRole('button', { name: /sign in/i }).click();

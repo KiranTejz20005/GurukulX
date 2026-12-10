@@ -28,7 +28,8 @@ export class LoginDto {
 }
 
 export class RefreshDto {
-  @IsString() @MinLength(10) refreshToken!: string;
+  /** Omitted by browsers, which send the httpOnly cookie instead. */
+  @IsOptional() @IsString() @MinLength(10) refreshToken?: string;
 }
 
 export class ForgotPasswordDto {

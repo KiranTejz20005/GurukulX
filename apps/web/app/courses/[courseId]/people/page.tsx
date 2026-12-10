@@ -5,19 +5,10 @@ import Link from "next/link"
 import { useParams } from "next/navigation"
 import { Download, Mail, Search, Users } from "lucide-react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { api, toItems } from "@/lib/api"
+import { api, toItems, type CoursePerson } from "@/lib/api"
 import { ConfirmDialog, EmptyState, PageHeader, QueryState, formatDate } from "@/components/page/kit"
 
-interface Person {
-  id?: string
-  userId?: string
-  progress?: number
-  enrolledAt?: string
-  completedAt?: string | null
-  user?: { id?: string; name?: string | null; email?: string }
-  name?: string | null
-  email?: string
-}
+type Person = CoursePerson
 
 const personId = (p: Person) => p.userId ?? p.user?.id ?? p.id ?? ""
 const personName = (p: Person) => p.user?.name ?? p.name ?? ""
