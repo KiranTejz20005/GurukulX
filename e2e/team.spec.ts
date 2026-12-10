@@ -25,8 +25,8 @@ test.describe('workspace and team', () => {
     expect(list.map((w: { name: string }) => w.name)).toEqual(expect.arrayContaining([t.workspaceName, name]));
 
     // UI: a user with two workspaces gets to choose one at sign-in and sees the switcher afterwards
+    // Clear storage before navigating: loading /login with a stored token starts a refresh that would write it back.
     await context.clearCookies();
-    await page.goto('/login');
     await page.evaluate(() => localStorage.clear());
     await page.goto('/login');
     await page.getByLabel('Email').fill(t.email);
