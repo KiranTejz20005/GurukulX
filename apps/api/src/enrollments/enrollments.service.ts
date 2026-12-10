@@ -429,7 +429,7 @@ export class EnrollmentsService {
             orderBy: { createdAt: 'desc' },
             take: 5,
           })
-        : Promise.resolve([]),
+        : Promise.resolve<Prisma.QuizAttemptGetPayload<object>[]>([]),
       lesson.assignment
         ? this.prisma.submission.findFirst({
             where: { userId: user.id, assignmentId: lesson.assignment.id },

@@ -7,6 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'crypto';
+import type { Request } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
 import { IS_PUBLIC_KEY } from './decorators';
 import { AuthUser, JwtPayload } from './auth.types';
@@ -31,7 +32,9 @@ export class JwtAuthGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
-    const req = context.switchToHttp().getRequest();
+    const req = context
+      .switchToHttp()
+      .getRequest<Request & { user?: AuthUser }>();
     const header: string | undefined = req.headers['authorization'];
     const bearer = header?.startsWith('Bearer ')
       ? header.slice(7).trim()

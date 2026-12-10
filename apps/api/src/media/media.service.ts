@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
@@ -229,7 +230,7 @@ export class MediaService {
         `Upload is ${row.status}; start a new upload`,
       );
 
-    let head;
+    let head: Awaited<ReturnType<StorageService['head']>>;
     try {
       head = await this.storage.head(row.storageKey);
     } catch {
@@ -261,7 +262,7 @@ export class MediaService {
     const page = q.page ?? 1;
     const pageSize = q.pageSize ?? 20;
     await this.cleanupStale(workspaceId);
-    const where: any = { workspaceId, status: 'READY' };
+    const where: Prisma.MediaWhereInput = { workspaceId, status: 'READY' };
     switch (q.type) {
       case 'image':
         where.mimeType = { startsWith: 'image/' };

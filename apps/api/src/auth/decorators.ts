@@ -14,13 +14,13 @@ export { Roles, ROLES_KEY } from './roles.decorator';
 /** The authenticated principal: `{ id, workspaceId, role }`. Never read identity from headers. */
 export const CurrentUser = createParamDecorator(
   (_: unknown, ctx: ExecutionContext): AuthUser => {
-    return ctx.switchToHttp().getRequest().user;
+    return ctx.switchToHttp().getRequest<{ user: AuthUser }>().user;
   },
 );
 
 /** The authenticated workspace id (from the validated token + membership). */
 export const WorkspaceId = createParamDecorator(
   (_: unknown, ctx: ExecutionContext): string => {
-    return ctx.switchToHttp().getRequest().user.workspaceId;
+    return ctx.switchToHttp().getRequest<{ user: AuthUser }>().user.workspaceId;
   },
 );

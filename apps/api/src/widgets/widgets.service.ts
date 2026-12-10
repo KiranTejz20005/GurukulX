@@ -224,9 +224,9 @@ export class WidgetsService {
   }
 }
 
-function safeJson(s: string) {
+function safeJson(s: string): unknown {
   try {
-    return JSON.parse(s);
+    return JSON.parse(s) as unknown;
   } catch {
     return null;
   }
