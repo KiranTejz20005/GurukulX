@@ -21,8 +21,8 @@ export const ALLOWED_MIME_TYPES = new Set<string>([
 
 export const DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
 export const DEFAULT_WORKSPACE_LIMIT_BYTES = 5 * 1024 * 1024 * 1024;
-/** Media.size is a 32-bit int, so a single object can never exceed this. */
-export const HARD_MAX_OBJECT_BYTES = 2_147_483_647;
+/** Largest object S3 accepts in a single (presigned) PUT. */
+export const HARD_MAX_OBJECT_BYTES = 5 * 1024 * 1024 * 1024;
 export const PENDING_TTL_MS = 60 * 60 * 1000;
 
 const num = (v: string | undefined, d: number) =>
