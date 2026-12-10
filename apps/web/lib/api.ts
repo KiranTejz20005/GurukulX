@@ -1,4 +1,5 @@
 import { apiClient } from './http';
+import type { Outcome, PlayerLesson } from '@/components/learn/LessonPlayer';
 import type {
   ApiKeyCreated,
   ApiKeyRecord,
@@ -15,6 +16,20 @@ import type {
   Tag,
   TagGroup,
   Widget,
+  CoursePerson,
+  CourseFunnelResponse,
+  CurrentWorkspace,
+  DashStats,
+  LandingStatsResponse,
+  LoginActivityDay,
+  MyCourseDetail,
+  PublicCourseDetail,
+  PublicOrg,
+  RecentCertification,
+  SetupProgress,
+  StatsAnalytics,
+  StorageStats,
+  WidgetEmbed,
 } from './api-types';
 
 export { apiClient };
@@ -22,8 +37,7 @@ export { API_URL } from './config';
 export type * from './api-types';
 
 type Json = Record<string, unknown>;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const data = <T = any>(p: Promise<{ data: T }>): Promise<T> => p.then((r) => r.data);
+const data = <T = unknown>(p: Promise<{ data: T }>): Promise<T> => p.then((r) => r.data);
 
 /** List endpoints may answer with a bare array or `{ items, total, page, pageSize }`. */
 export function toItems<T>(res: T[] | Page<T> | null | undefined): T[] {
@@ -40,7 +54,6 @@ const qs = (params: Record<string, string | number | boolean | undefined | null>
   return s ? `?${s}` : '';
 };
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export const api = {
   courses: {
     getAll: () => data<Course[] | Page<Course>>(apiClient.get('/courses')),
@@ -52,9 +65,9 @@ export const api = {
     setPublished: (id: string, published: boolean) =>
       data<Course>(apiClient.post(`/courses/${id}/${published ? 'publish' : 'unpublish'}`)),
     /** Learner: enroll the signed-in user (idempotent). */
-    enroll: (id: string) => data<any>(apiClient.post(`/courses/${id}/enroll`)),
+    enroll: (id: string) => data<unknown>(apiClient.post(`/courses/${id}/enroll`)),
     /** Staff: enrolled learners of a course with progress (`user{id,name,email}`). */
-    getPeople: (id: string) => data<Page<any>>(apiClient.get(`/enrollments/courses/${id}/roster?pageSize=100`)),
+    getPeople: (id: string) => data<Page<CoursePerson>>(apiClient.get(`/enrollments/courses/${id}/roster?pageSize=100`)),
   },
   modules: {
     create: (courseId: string, body: { title: string }) =>
@@ -84,9 +97,9 @@ export const api = {
     delete: (moduleId: string, lessonId: string) =>
       data(apiClient.delete(`/modules/${moduleId}/lessons/${lessonId}`)),
     saveQuiz: (moduleId: string, lessonId: string, quiz: { questions: unknown[]; passingScore: number }) =>
-      data<any>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/quiz`, quiz)),
+      data<unknown>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/quiz`, quiz)),
     saveAssignment: (moduleId: string, lessonId: string, body: { prompt: string; dueDate?: string }) =>
-      data<any>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/assignment`, body)),
+      data<unknown>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/assignment`, body)),
   },
   forums: {
     getAll: () => data<Forum[] | Page<Forum>>(apiClient.get('/forums')),
@@ -107,28 +120,28 @@ export const api = {
     delete: (id: string) => data(apiClient.delete(`/programs/${id}`)),
   },
   analytics: {
-    getLandingStats: (days = 30) => data<any>(apiClient.get(`/analytics/landing-stats${qs({ days })}`)),
+    getLandingStats: (days = 30) => data<LandingStatsResponse>(apiClient.get(`/analytics/landing-stats${qs({ days })}`)),
     getCourseFunnel: (days = 30, courseId?: string) =>
-      data<any>(apiClient.get(`/analytics/course-funnel${qs({ days, courseId })}`)),
-    getCountryBreakdown: (days = 30) => data<any>(apiClient.get(`/analytics/country-breakdown${qs({ days })}`)),
-    getTopCourses: (days = 30) => data<any>(apiClient.get(`/analytics/top-courses${qs({ days })}`)),
-    getPopularTypes: (days = 30) => data<any>(apiClient.get(`/analytics/popular-types${qs({ days })}`)),
+      data<CourseFunnelResponse>(apiClient.get(`/analytics/course-funnel${qs({ days, courseId })}`)),
+    getCountryBreakdown: (days = 30) => data<unknown>(apiClient.get(`/analytics/country-breakdown${qs({ days })}`)),
+    getTopCourses: (days = 30) => data<unknown>(apiClient.get(`/analytics/top-courses${qs({ days })}`)),
+    getPopularTypes: (days = 30) => data<unknown>(apiClient.get(`/analytics/popular-types${qs({ days })}`)),
     track: (workspaceSlug: string, events: Array<{ eventType: string; courseId?: string }>) =>
       data(apiClient.post('/analytics/track', { workspaceSlug, events })),
   },
   compliance: {
-    getOverview: () => data<any>(apiClient.get('/compliance/overview')),
-    getCourses: () => data<any>(apiClient.get('/compliance/courses')),
-    getLearners: (courseId?: string) => data<any>(apiClient.get(`/compliance/learners${qs({ courseId })}`)),
+    getOverview: () => data<unknown>(apiClient.get('/compliance/overview')),
+    getCourses: () => data<unknown>(apiClient.get('/compliance/courses')),
+    getLearners: (courseId?: string) => data<unknown>(apiClient.get(`/compliance/learners${qs({ courseId })}`)),
     createCourse: (body: { title: string; description?: string; validityMonths?: number; gracePeriodDays?: number }) =>
-      data<any>(apiClient.post('/compliance/create-course', body)),
+      data<unknown>(apiClient.post('/compliance/create-course', body)),
     waive: (courseId: string, userId: string) => data(apiClient.post('/compliance/waive', { courseId, userId })),
     reset: (courseId: string, userId: string) => data(apiClient.post('/compliance/reset', { courseId, userId })),
   },
   dash: {
-    getStats: () => data<any>(apiClient.get('/dash/stats')),
-    getRecentCertifications: () => data<any>(apiClient.get('/dash/recent-certifications')),
-    getLoginActivity: () => data<any>(apiClient.get('/dash/login-activity')),
+    getStats: () => data<DashStats>(apiClient.get('/dash/stats')),
+    getRecentCertifications: () => data<RecentCertification[]>(apiClient.get('/dash/recent-certifications')),
+    getLoginActivity: () => data<LoginActivityDay[]>(apiClient.get('/dash/login-activity')),
   },
   audience: {
     getMembers: (search?: string, role?: string) =>
@@ -161,7 +174,7 @@ export const api = {
     removeTag: (courseId: string, tagId: string) => data(apiClient.delete(`/tags/courses/${courseId}/tags/${tagId}`)),
   },
   media: {
-    getStorage: () => data<any>(apiClient.get('/media/storage')),
+    getStorage: () => data<StorageStats>(apiClient.get('/media/storage')),
     findAll: (type?: string, page = 1, pageSize = 24) =>
       data<Page<MediaItem>>(apiClient.get(`/media${qs({ type, page, pageSize })}`)),
     /** Multipart upload with progress (0-100). */
@@ -191,14 +204,14 @@ export const api = {
       body: { name?: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] },
     ) => data<Widget>(apiClient.put(`/widgets/${id}`, body)),
     delete: (id: string) => data(apiClient.delete(`/widgets/${id}`)),
-    getPublicEmbed: (id: string) => data<any>(apiClient.get(`/widgets/embed/${id}`)),
+    getPublicEmbed: (id: string) => data<WidgetEmbed>(apiClient.get(`/widgets/embed/${id}`)),
   },
   stats: {
-    getAnalytics: () => data<any>(apiClient.get('/stats/analytics')),
-    getCompliance: () => data<any>(apiClient.get('/stats/compliance')),
+    getAnalytics: () => data<StatsAnalytics>(apiClient.get('/stats/analytics')),
+    getCompliance: () => data<unknown>(apiClient.get('/stats/compliance')),
   },
   notifications: {
-    getAll: () => data<any>(apiClient.get('/notifications')).then((r) => (Array.isArray(r) ? r : (r?.items ?? []))),
+    getAll: () => data<unknown[] | Page<unknown>>(apiClient.get('/notifications')).then((r) => toItems(r)),
     markOneRead: (id: string) => data(apiClient.patch(`/notifications/${id}/read`)),
     markAllRead: () => data(apiClient.patch('/notifications/mark-all-read')),
     deleteOne: (id: string) => data(apiClient.delete(`/notifications/${id}`)),
@@ -208,11 +221,11 @@ export const api = {
     /** Creates an additional workspace; the caller becomes its ADMIN. 409 when the slug is taken. */
     create: (body: { name: string; slug?: string }) =>
       data<{ id: string; name: string; slug: string; role: 'ADMIN' }>(apiClient.post('/workspaces', body)),
-    getSetupProgress: () => data<any>(apiClient.get('/workspaces/setup-progress')),
-    getCurrent: () => data<any>(apiClient.get('/workspaces/current')),
+    getSetupProgress: () => data<SetupProgress>(apiClient.get('/workspaces/setup-progress')),
+    getCurrent: () => data<CurrentWorkspace>(apiClient.get('/workspaces/current')),
     /** Back-compat alias: the id is ignored, the API always updates the caller's workspace. */
-    update: (_id: string, body: Json) => data<any>(apiClient.patch('/workspaces/current', body)),
-    updateCurrent: (body: Json) => data<any>(apiClient.patch('/workspaces/current', body)),
+    update: (_id: string, body: Json) => data<unknown>(apiClient.patch('/workspaces/current', body)),
+    updateCurrent: (body: Json) => data<unknown>(apiClient.patch('/workspaces/current', body)),
     deleteCurrent: (confirmSlug: string) => data(apiClient.delete('/workspaces/current', { data: { confirmSlug } })),
   },
   apiKeys: {
@@ -223,25 +236,25 @@ export const api = {
   },
   /** Learner-facing endpoints (any logged-in role). */
   learner: {
-    catalog: (q?: string) => data<Page<any>>(apiClient.get(`/enrollments/catalog${qs({ q, pageSize: 100 })}`)),
-    myEnrollments: () => data<Page<any>>(apiClient.get('/enrollments/me?pageSize=100')),
-    myCourse: (courseId: string) => data<any>(apiClient.get(`/enrollments/me/${courseId}`)),
-    getLesson: (lessonId: string) => data<any>(apiClient.get(`/enrollments/lessons/${lessonId}`)),
+    catalog: (q?: string) => data<Page<unknown>>(apiClient.get(`/enrollments/catalog${qs({ q, pageSize: 100 })}`)),
+    myEnrollments: () => data<Page<unknown>>(apiClient.get('/enrollments/me?pageSize=100')),
+    myCourse: (courseId: string) => data<MyCourseDetail>(apiClient.get(`/enrollments/me/${courseId}`)),
+    getLesson: (lessonId: string) => data<PlayerLesson>(apiClient.get(`/enrollments/lessons/${lessonId}`)),
     completeLesson: (lessonId: string, completed = true) =>
-      data<any>(apiClient.post(`/enrollments/lessons/${lessonId}/complete`, { completed })),
+      data<Outcome>(apiClient.post(`/enrollments/lessons/${lessonId}/complete`, { completed })),
     submitQuiz: (lessonId: string, answers: Record<string, string | string[]>) =>
-      data<any>(apiClient.post(`/enrollments/lessons/${lessonId}/quiz/submit`, { answers })),
+      data<Outcome>(apiClient.post(`/enrollments/lessons/${lessonId}/quiz/submit`, { answers })),
     submitAssignment: (lessonId: string, content: string) =>
-      data<any>(apiClient.post(`/enrollments/lessons/${lessonId}/assignment/submit`, { content })),
-    myCertificates: () => data<Page<any>>(apiClient.get('/enrollments/certificates/me?pageSize=100')),
+      data<Outcome>(apiClient.post(`/enrollments/lessons/${lessonId}/assignment/submit`, { content })),
+    myCertificates: () => data<Page<unknown>>(apiClient.get('/enrollments/certificates/me?pageSize=100')),
   },
   /** Unauthenticated public academy endpoints. */
   public: {
-    getOrg: (slug: string) => data<any>(apiClient.get(`/public/workspaces/${slug}`)),
+    getOrg: (slug: string) => data<PublicOrg>(apiClient.get(`/public/workspaces/${slug}`)),
     getCourses: (slug: string, q?: string) =>
-      data<Page<any>>(apiClient.get(`/public/workspaces/${slug}/courses${qs({ q, pageSize: 100 })}`)),
+      data<Page<unknown>>(apiClient.get(`/public/workspaces/${slug}/courses${qs({ q, pageSize: 100 })}`)),
     getCourse: (slug: string, idOrSlug: string) =>
-      data<any>(apiClient.get(`/public/workspaces/${slug}/courses/${idOrSlug}`)),
-    verifyCertificate: (number: string) => data<any>(apiClient.get(`/public/certificates/${number}`)),
+      data<PublicCourseDetail>(apiClient.get(`/public/workspaces/${slug}/courses/${idOrSlug}`)),
+    verifyCertificate: (number: string) => data<unknown>(apiClient.get(`/public/certificates/${number}`)),
   },
 };

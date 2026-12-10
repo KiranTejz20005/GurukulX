@@ -10,7 +10,8 @@ export default function AboutPage({ params }: { params: Promise<{ orgSlug: strin
   const org = usePublicOrg(orgSlug)
   if (org.isLoading) return <div className="mx-auto w-full max-w-3xl p-8"><ListSkeleton rows={2} label="Loading" /></div>
   if (org.isError) return <div className="mx-auto w-full max-w-3xl p-8"><ErrorState error={org.error} onRetry={() => void org.refetch()} /></div>
-  const brand = org.data?.branding ?? {}
+  if (!org.data) return null
+  const brand = org.data.branding ?? {}
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-16 md:px-6">
       <h1 className="text-4xl font-extrabold tracking-tight">About {brand.displayName || org.data.name}</h1>
