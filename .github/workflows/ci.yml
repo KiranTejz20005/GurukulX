@@ -137,6 +137,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
+      - run: npx prisma generate --schema packages/database/prisma/schema.prisma
       - name: Create empty databases
         run: |
           PGPASSWORD=gurukulx psql -h localhost -U gurukulx -d postgres -c 'CREATE DATABASE clean_db' -c 'CREATE DATABASE shadow_db'

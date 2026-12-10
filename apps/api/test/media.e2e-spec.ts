@@ -291,7 +291,8 @@ d('media (real Postgres + real MinIO)', () => {
   describe('quota and size limits', () => {
     const previous = process.env.MEDIA_WORKSPACE_LIMIT_BYTES;
     afterEach(() => {
-      if (previous === undefined) delete process.env.MEDIA_WORKSPACE_LIMIT_BYTES;
+      if (previous === undefined)
+        delete process.env.MEDIA_WORKSPACE_LIMIT_BYTES;
       else process.env.MEDIA_WORKSPACE_LIMIT_BYTES = previous;
     });
 
