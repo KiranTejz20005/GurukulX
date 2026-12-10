@@ -1,18 +1,20 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { API_URL } from './config'
 import type { TokenResponse } from './auth-types'
-import { applyTokenResponse, clearSession, getAccessToken, getRefreshToken } from './session'
+import { applyTokenResponse, clearSession, getAccessToken, hasSessionMarker } from './session'
 
 /** Shared axios instance for the whole app. Identity is the Bearer token only. */
 export const apiClient = axios.create({
   baseURL: API_URL,
   headers: { 'Content-Type': 'application/json' },
+  withCredentials: true,
 })
 
 /** Bare client without interceptors for auth endpoints (avoids refresh loops). */
 export const authHttp = axios.create({
   baseURL: API_URL,
   headers: { 'Content-Type': 'application/json' },
+  withCredentials: true,
 })
 
 type SessionEndHandler = (reason: 'expired') => void
@@ -28,12 +30,11 @@ let refreshPromise: Promise<string> | null = null
 /** One shared in-flight refresh; every concurrent 401 awaits the same promise. */
 export function refreshAccessToken(): Promise<string> {
   if (!refreshPromise) {
-    const rt = getRefreshToken()
-    if (!rt) {
-      return Promise.reject(new Error('No refresh token'))
+    if (!hasSessionMarker()) {
+      return Promise.reject(new Error('No session'))
     }
     refreshPromise = authHttp
-      .post<TokenResponse>('/auth/refresh', { refreshToken: rt })
+      .post<TokenResponse>('/auth/refresh', {})
       .then((res) => {
         applyTokenResponse(res.data)
         return res.data.accessToken

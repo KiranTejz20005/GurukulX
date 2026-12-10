@@ -8,7 +8,7 @@ import { STAFF_ROLES } from '@/lib/auth-types'
 import {
   applyTokenResponse,
   clearSession,
-  getRefreshToken,
+  hasSessionMarker,
   getSession,
   subscribeSession,
 } from '@/lib/session'
@@ -47,14 +47,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const session = React.useSyncExternalStore(subscribeSession, getSession, () => null)
   const [booted, setBooted] = React.useState(false)
 
-  // Restore the session from the refresh token on first load.
+  // Restore the session from the refresh cookie on first load.
   React.useEffect(() => {
     let cancelled = false
     if (getSession()) {
       setBooted(true)
       return
     }
-    if (!getRefreshToken()) {
+    if (!hasSessionMarker()) {
       clearSession() // also drops a stale presence cookie
       setBooted(true)
       return
@@ -111,9 +111,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [finish, router],
   )
   const logout = React.useCallback(async () => {
-    const refreshToken = getRefreshToken()
     try {
-      if (refreshToken) await authHttp.post('/auth/logout', { refreshToken })
+      if (hasSessionMarker()) await authHttp.post('/auth/logout', {})
     } catch {
       /* best effort: local session is cleared regardless */
     }

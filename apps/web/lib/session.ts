@@ -1,18 +1,13 @@
 /**
  * Client-side session store.
  *
- * Tradeoff (documented decision): the short-lived access token (15m) lives ONLY in
- * memory; the opaque rotating refresh token lives in localStorage so reloads keep the
- * user signed in. XSS could read the refresh token, but it is rotating with reuse
- * detection server-side, which bounds the damage; an httpOnly-cookie design would need
- * a Next BFF layer for every call. For SSR route protection we also set a non-secret
- * presence cookie (`gx_auth=1`, SameSite=Lax) which `proxy.ts` uses ONLY to decide
- * whether to redirect to /login. It grants nothing: the API verifies the JWT on every
- * request, so forging the cookie only shows an empty shell that then bounces on 401.
+ * The short-lived access token (15m) lives only in memory. The refresh token is an httpOnly cookie
+ * set by the API, so page scripts cannot read it; this requires the web app and API to be on the
+ * same site. A non-secret presence cookie (`gx_auth=1`) tells `proxy.ts` and the boot code that a
+ * session may exist. It grants nothing: the API verifies every request.
  */
 import type { Session, TokenResponse } from './auth-types'
 
-export const REFRESH_KEY = 'gx_refresh_token'
 export const AUTH_COOKIE = 'gx_auth'
 
 type Listener = () => void
@@ -43,12 +38,17 @@ export function getSession(): Session | null {
   return session
 }
 
-export function getRefreshToken(): string | null {
-  if (!hasWindow()) return null
+export function hasSessionMarker(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.cookie.split('; ').includes(`${AUTH_COOKIE}=1`)
+}
+
+/** Removes the refresh token that earlier versions kept in localStorage. */
+function dropLegacyToken() {
   try {
-    return window.localStorage.getItem(REFRESH_KEY)
+    window.localStorage.removeItem('gx_refresh_token')
   } catch {
-    return null
+    /* storage unavailable */
   }
 }
 
@@ -61,11 +61,7 @@ export function applyTokenResponse(res: TokenResponse): Session {
     workspaces: res.workspaces ?? [],
   }
   if (hasWindow()) {
-    try {
-      window.localStorage.setItem(REFRESH_KEY, res.refreshToken)
-    } catch {
-      /* storage unavailable: session lasts until reload */
-    }
+    dropLegacyToken()
     setMarkerCookie(true)
   }
   notify()
@@ -76,11 +72,7 @@ export function clearSession(): void {
   accessToken = null
   session = null
   if (hasWindow()) {
-    try {
-      window.localStorage.removeItem(REFRESH_KEY)
-    } catch {
-      /* ignore */
-    }
+    dropLegacyToken()
     setMarkerCookie(false)
   }
   notify()

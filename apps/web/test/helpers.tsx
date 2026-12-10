@@ -31,7 +31,6 @@ export function fakeHttp(handler: Handler) {
 export function tokenResponse(over: Partial<TokenResponse> = {}): TokenResponse {
   return {
     accessToken: 'access-1',
-    refreshToken: 'refresh-1',
     expiresIn: 900,
     user: { id: 'u1', email: 'a@b.co', name: 'Ada' },
     workspaceId: 'w1',

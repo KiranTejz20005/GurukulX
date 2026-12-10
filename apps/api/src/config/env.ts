@@ -9,3 +9,9 @@ export function jwtSecret(): string {
 }
 export const webUrl = () =>
   (process.env.WEB_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+
+export const corsOrigins = () =>
+  (process.env.CORS_ORIGINS ?? 'http://localhost:3000')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);

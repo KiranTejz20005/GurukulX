@@ -119,7 +119,7 @@ API tests create uniquely named data and never truncate; use a disposable databa
 - The browser calls the API directly (CORS, bearer token); there is no server-side proxy.
 - The API is one NestJS app of feature modules (auth, workspaces, audience, courses, modules, lessons, enrollments, programs, tags, forums, widgets, media, api-keys, analytics, compliance, stats, dash, notifications, public, mail, storage). State lives in PostgreSQL; media in S3.
 - Identity comes only from a verified JWT (`Authorization: Bearer`, 15 min) or a workspace API key (`x-api-key: gk_live_...`, SHA-256 hash stored). Headers like `x-user-id` are ignored.
-- Refresh tokens are opaque, hashed, rotated on use; reuse revokes the family. The web app keeps the access token in memory and the refresh token in `localStorage` (trade-off documented in `apps/web/lib/session.ts`).
+- Refresh tokens are opaque, hashed and rotated on use; reuse revokes the family. Browsers receive them only as an `httpOnly`, `SameSite=Lax` cookie (never in the response body), and cookie-based refresh requires an allowed `CORS_ORIGINS` origin. The web app and API must therefore be on the same site. Non-browser clients get the token in the body.
 - Passwords use bcrypt (8-128 chars, one uppercase, one digit). Reset and invite tokens are random, hashed and single use.
 - A global guard re-checks membership and role on every request; cross-tenant ids return 404; API keys never act as ADMIN.
 - `helmet`, strict CORS, global validation (`whitelist`, `forbidNonWhitelisted`), sanitized errors, rate limiting (10/min per IP on auth routes).

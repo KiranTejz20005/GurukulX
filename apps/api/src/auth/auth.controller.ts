@@ -6,6 +6,9 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Req,
+  Res,
+  UseInterceptors,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -20,6 +23,12 @@ import {
   SignupDto,
   SwitchWorkspaceDto,
 } from './dto/auth.dto';
+import type { Request, Response } from 'express';
+import {
+  clearRefreshCookie,
+  presentedRefreshToken,
+  RefreshCookieInterceptor,
+} from './refresh-cookie';
 
 const refreshLimit = () => ({
   default: { limit: process.env.NODE_ENV === 'test' ? 1000 : 60, ttl: 60_000 },
@@ -29,6 +38,7 @@ const strict = () => ({
 });
 
 @Controller('auth')
+@UseInterceptors(RefreshCookieInterceptor)
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
@@ -51,15 +61,25 @@ export class AuthController {
   @Throttle(refreshLimit())
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
-  refresh(@Body() dto: RefreshDto, @Headers('user-agent') ua?: string) {
-    return this.auth.refresh(dto.refreshToken, ua);
+  refresh(
+    @Body() dto: RefreshDto,
+    @Req() req: Request,
+    @Headers('user-agent') ua?: string,
+  ) {
+    return this.auth.refresh(presentedRefreshToken(req, dto.refreshToken), ua);
   }
 
   @Public()
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  logout(@Body() dto: RefreshDto) {
-    return this.auth.logout(dto.refreshToken);
+  logout(
+    @Body() dto: RefreshDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const token = presentedRefreshToken(req, dto.refreshToken);
+    clearRefreshCookie(res);
+    return this.auth.logout(token);
   }
 
   @Public()

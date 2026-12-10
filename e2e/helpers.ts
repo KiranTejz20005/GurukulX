@@ -50,9 +50,10 @@ export async function uiLogin(page: Page, email: string, password = PASSWORD) {
 
 /** Puts an authenticated session into the browser (refresh token + presence cookie) without driving the form. */
 export async function injectSession(context: BrowserContext, t: { refreshToken: string }) {
-  await context.addCookies([{ name: 'gx_auth', value: '1', url: WEB }]);
-  // Only seed once: refresh tokens rotate, so re-seeding the stale one on reload would trip reuse detection.
-  await context.addInitScript((rt) => { if (!window.localStorage.getItem('gx_refresh_token') && !window.sessionStorage.getItem('gx_seeded')) { window.localStorage.setItem('gx_refresh_token', rt as string); window.sessionStorage.setItem('gx_seeded', '1'); } }, t.refreshToken);
+  await context.addCookies([
+    { name: 'gx_auth', value: '1', url: WEB },
+    { name: 'gx_rt', value: t.refreshToken, url: API, httpOnly: true, sameSite: 'Lax' },
+  ]);
 }
 
 // --- Mailpit -----------------------------------------------------------------------------------

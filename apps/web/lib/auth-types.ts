@@ -17,7 +17,6 @@ export interface SessionUser {
 /** Response of /auth/login, /auth/signup, /auth/refresh, /auth/switch-workspace, /auth/accept-invite. */
 export interface TokenResponse {
   accessToken: string
-  refreshToken: string
   expiresIn: number
   user: SessionUser
   workspaceId: string
