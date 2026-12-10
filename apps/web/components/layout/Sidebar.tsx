@@ -7,7 +7,6 @@ import {
   Home, LayoutDashboard, BarChart2, Settings as SettingsIcon, BookOpen, Layers, ImageIcon, Tags, Grid, MessageSquare, Users, Zap, ChevronDown, ChevronRight, Code, Workflow,
   GraduationCap,
 } from "lucide-react"
-import { EarlyAdopterCard } from "@/components/layout/EarlyAdopterCard"
 import { useAuth } from "@/providers/AuthProvider"
 import { filterByRole } from "@/lib/nav"
 import type { Role } from "@/lib/auth-types"
@@ -227,7 +226,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       </SidebarContent>
 
       <SidebarFooter className="p-0 gap-1 border-t border-border/40">
-        <EarlyAdopterCard />
         <div className="px-2 pb-2">
           <UserNavPopover />
         </div>
