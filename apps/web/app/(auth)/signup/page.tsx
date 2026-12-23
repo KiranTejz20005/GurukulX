@@ -31,7 +31,7 @@ export default function SignupPage() {
     const errs: typeof errors = {}
     if (!name.trim()) errs.name = "Enter your name."
     if (!EMAIL_RE.test(email.trim())) errs.email = "Enter a valid email address."
-    if (!passwordValid(password)) errs.password = "Password does not meet the requirements below."
+    if (!passwordValid(password)) errs.password = "Password does not meet the requirements."
     setErrors(errs)
     setError(null)
     const first = (["name", "email", "password"] as const).find((k) => errs[k])
@@ -61,9 +61,9 @@ export default function SignupPage() {
 
       <form onSubmit={submit} noValidate className="space-y-4">
         <FormAlert message={error} />
-        <Field ref={refs.name} label="Full name" autoComplete="name" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Jane Doe" error={errors.name} />
+        <Field ref={refs.name} label="Full name" autoComplete="name" autoFocus maxLength={100} value={name} onChange={(e) => setName(e.target.value)} placeholder="Jane Doe" error={errors.name} />
         <Field ref={refs.email} label="Email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@domain.com" error={errors.email} />
-        <Field label="Academy name (optional)" autoComplete="organization" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="Design Mastery" />
+        <Field label="Academy name (optional)" autoComplete="organization" maxLength={100} value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="Design Mastery" />
         <Field
           ref={refs.password}
           label="Password"

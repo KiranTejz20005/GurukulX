@@ -30,11 +30,26 @@ import type {
   StatsAnalytics,
   StorageStats,
   WidgetEmbed,
+  Account,
+  AccountSession,
+  BulkEnrollResult,
+  BulkInviteResult,
+  Certificate,
+  CertificateCheck,
+  CertificateDetail,
+  MyEnrollment,
+  NotificationPage,
+  SubmissionRow,
+  SubmissionStatus,
+  WebhookDelivery,
+  WebhookEventId,
+  WebhookRecord,
+  WebhookWithSecret,
 } from './api-types';
 
 export { apiClient };
 export { API_URL } from './config';
-export type * from './api-types';
+export * from './api-types';
 
 type Json = Record<string, unknown>;
 const data = <T = unknown>(p: Promise<{ data: T }>): Promise<T> => p.then((r) => r.data);
@@ -54,9 +69,34 @@ const qs = (params: Record<string, string | number | boolean | undefined | null>
   return s ? `?${s}` : '';
 };
 
+const MAX_PAGES = 50;
+
+/**
+ * Every row of a list whose first page (100 rows) is the endpoint's default. For lists that fill pickers and are
+ * searched in the browser, where a missing row would look like it does not exist. The total comes from the body or
+ * the `X-Total-Count` header; when it is missing, one page is all there is to read.
+ */
+async function allPages<T>(path: string, params: Record<string, string | undefined> = {}): Promise<Page<T>> {
+  const first = await apiClient.get<T[] | Page<T>>(`${path}${qs(params)}`);
+  const items = [...toItems(first.data)];
+  const header: unknown = first.headers?.['x-total-count'];
+  const total = Array.isArray(first.data) ? Number(header ?? items.length) : (first.data?.total ?? items.length);
+  const size = items.length;
+  if (size === 0 || !(total > size)) return { items, total: items.length };
+  const pages = Math.min(Math.ceil(total / size), MAX_PAGES);
+  for (let page = 2; page <= pages; page++) {
+    const next = toItems((await apiClient.get<T[] | Page<T>>(`${path}${qs({ ...params, page, pageSize: size })}`)).data);
+    if (next.length === 0) break;
+    items.push(...next);
+  }
+  // Rows move between pages when something is added meanwhile, so the same one can arrive twice.
+  const byId = new Map(items.map((i) => [(i as { id: string }).id, i]));
+  return { items: [...byId.values()], total };
+}
+
 export const api = {
   courses: {
-    getAll: () => data<Course[] | Page<Course>>(apiClient.get('/courses')),
+    getAll: () => allPages<Course>('/courses'),
     getOne: (id: string) => data<Course>(apiClient.get(`/courses/${id}`)),
     create: (body: { title: string; description?: string; type?: string }) =>
       data<Course>(apiClient.post('/courses', body)),
@@ -67,7 +107,12 @@ export const api = {
     /** Learner: enroll the signed-in user (idempotent). */
     enroll: (id: string) => data<unknown>(apiClient.post(`/courses/${id}/enroll`)),
     /** Staff: enrolled learners of a course with progress (`user{id,name,email}`). */
-    getPeople: (id: string) => data<Page<CoursePerson>>(apiClient.get(`/enrollments/courses/${id}/roster?pageSize=100`)),
+    getPeople: (id: string, page = 1) =>
+      data<Page<CoursePerson>>(apiClient.get(`/enrollments/courses/${id}/roster${qs({ page, pageSize: 100 })}`)),
+    /** Staff: enroll existing members by id or email. At most 200 of each per request. */
+    enrollMany: (id: string, body: { userIds?: string[]; emails?: string[] }) =>
+      data<BulkEnrollResult>(apiClient.post(`/enrollments/courses/${id}/bulk`, body)),
+    unenroll: (id: string, userId: string) => data(apiClient.delete(`/enrollments/courses/${id}/roster/${userId}`)),
   },
   modules: {
     create: (courseId: string, body: { title: string }) =>
@@ -84,7 +129,7 @@ export const api = {
       data(apiClient.delete(`/courses/${courseId}/modules/${moduleId}`)),
   },
   lessons: {
-    create: (moduleId: string, body: { title: string; type?: string; content?: string; videoUrl?: string }) =>
+    create: (moduleId: string, body: { title: string; type?: string; content?: string; videoUrl?: string; mediaId?: string }) =>
       data<Lesson>(apiClient.post(`/modules/${moduleId}/lessons`, body)),
     getAll: (moduleId: string) => data<Lesson[]>(apiClient.get(`/modules/${moduleId}/lessons`)),
     getOne: (moduleId: string, lessonId: string) =>
@@ -98,11 +143,12 @@ export const api = {
       data(apiClient.delete(`/modules/${moduleId}/lessons/${lessonId}`)),
     saveQuiz: (moduleId: string, lessonId: string, quiz: { questions: unknown[]; passingScore: number }) =>
       data<unknown>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/quiz`, quiz)),
-    saveAssignment: (moduleId: string, lessonId: string, body: { prompt: string; dueDate?: string }) =>
+    /** Leaving `dueDate` out keeps the current one; `null` removes it. */
+    saveAssignment: (moduleId: string, lessonId: string, body: { prompt: string; dueDate?: string | null }) =>
       data<unknown>(apiClient.put(`/modules/${moduleId}/lessons/${lessonId}/assignment`, body)),
   },
   forums: {
-    getAll: () => data<Forum[] | Page<Forum>>(apiClient.get('/forums')),
+    getAll: () => allPages<Forum>('/forums'),
     getOne: (id: string, page = 1, pageSize = 50) =>
       data<Forum & { postsTotal?: number }>(apiClient.get(`/forums/${id}${qs({ page, pageSize })}`)),
     create: (body: { title: string; description?: string }) => data<Forum>(apiClient.post('/forums', body)),
@@ -112,12 +158,16 @@ export const api = {
     deletePost: (id: string) => data(apiClient.delete(`/forums/posts/${id}`)),
   },
   programs: {
-    getAll: () => data<Program[] | Page<Program>>(apiClient.get('/programs')),
+    getAll: () => allPages<Program>('/programs'),
     getOne: (id: string) => data<Program>(apiClient.get(`/programs/${id}`)),
     create: (body: { title: string; description?: string; published?: boolean; courseIds?: string[] }) =>
       data<Program>(apiClient.post('/programs', body)),
     update: (id: string, body: Json) => data<Program>(apiClient.patch(`/programs/${id}`, body)),
     delete: (id: string) => data(apiClient.delete(`/programs/${id}`)),
+    /** Joins the program and all its published courses. Idempotent; also picks up courses added later. */
+    enroll: (id: string) => data<Program>(apiClient.post(`/programs/${id}/enroll`)),
+    /** Leaves the program; course enrollments stay. */
+    leave: (id: string) => data(apiClient.delete(`/programs/${id}/enroll`)),
   },
   analytics: {
     getLandingStats: (days = 30) => data<LandingStatsResponse>(apiClient.get(`/analytics/landing-stats${qs({ days })}`)),
@@ -144,12 +194,16 @@ export const api = {
     getLoginActivity: () => data<LoginActivityDay[]>(apiClient.get('/dash/login-activity')),
   },
   audience: {
-    getMembers: (search?: string, role?: string) =>
-      data<Page<AudienceMember>>(apiClient.get(`/audience/members${qs({ search, role, pageSize: 100 })}`)),
+    getMembers: (search?: string, role?: string, page = 1, pageSize = 100) =>
+      data<Page<AudienceMember>>(apiClient.get(`/audience/members${qs({ search, role, page: page > 1 ? page : undefined, pageSize })}`)),
     inviteMember: (email: string, role: string) =>
       data<InviteResult>(apiClient.post('/audience/invite', { email, role })),
+    /** Queues up to 200 invitations; `courseIds` are enrolled as soon as an invitation is accepted. */
+    inviteMany: (body: { emails: string[]; role?: string; courseIds?: string[] }) =>
+      data<BulkInviteResult>(apiClient.post('/audience/invite/bulk', body)),
     resendInvite: (id: string) => data<InviteResult>(apiClient.post(`/audience/invites/${id}/resend`)),
-    getPendingInvites: () => data<Page<Invite>>(apiClient.get('/audience/invites?pageSize=100')),
+    getPendingInvites: (page = 1, pageSize = 100) =>
+      data<Page<Invite>>(apiClient.get(`/audience/invites${qs({ page: page > 1 ? page : undefined, pageSize })}`)),
     revokeInvite: (id: string) => data(apiClient.delete(`/audience/invites/${id}`)),
     removeMember: (userId: string) => data(apiClient.delete(`/audience/members/${userId}`)),
     updateMemberRole: (userId: string, role: string) =>
@@ -158,16 +212,16 @@ export const api = {
       data(apiClient.post('/audience/reset-progress', { courseId, userId })),
   },
   tags: {
-    getGroups: () => data<TagGroup[] | Page<TagGroup>>(apiClient.get('/tags/groups')),
+    getGroups: () => allPages<TagGroup>('/tags/groups'),
     createGroup: (body: { name: string; description?: string; selectionMode?: string }) =>
       data<TagGroup>(apiClient.post('/tags/groups', body)),
     updateGroup: (id: string, body: { name?: string; description?: string; selectionMode?: string }) =>
       data<TagGroup>(apiClient.put(`/tags/groups/${id}`, body)),
     deleteGroup: (id: string) => data(apiClient.delete(`/tags/groups/${id}`)),
-    getTags: (groupId?: string) => data<Tag[] | Page<Tag>>(apiClient.get(`/tags${qs({ groupId })}`)),
+    getTags: (groupId?: string) => allPages<Tag>('/tags', { groupId }),
     createTag: (body: { name: string; color?: string; description?: string; groupId?: string }) =>
       data<Tag>(apiClient.post('/tags', body)),
-    updateTag: (id: string, body: { name?: string; color?: string; description?: string; groupId?: string }) =>
+    updateTag: (id: string, body: { name?: string; color?: string; description?: string; groupId?: string | null }) =>
       data<Tag>(apiClient.put(`/tags/${id}`, body)),
     deleteTag: (id: string) => data(apiClient.delete(`/tags/${id}`)),
     assignTag: (courseId: string, tagId: string) => data(apiClient.post(`/tags/courses/${courseId}/tags/${tagId}`)),
@@ -195,7 +249,7 @@ export const api = {
     delete: (id: string) => data(apiClient.delete(`/media/${id}`)),
   },
   widgets: {
-    findAll: () => data<Widget[] | Page<Widget>>(apiClient.get('/widgets')),
+    findAll: () => allPages<Widget>('/widgets'),
     findOne: (id: string) => data<Widget>(apiClient.get(`/widgets/${id}`)),
     create: (body: { name: string; theme?: string; layout?: string; primaryColor?: string; courseIds?: string[] }) =>
       data<Widget>(apiClient.post('/widgets', body)),
@@ -211,7 +265,8 @@ export const api = {
     getCompliance: () => data<unknown>(apiClient.get('/stats/compliance')),
   },
   notifications: {
-    getAll: () => data<unknown[] | Page<unknown>>(apiClient.get('/notifications')).then((r) => toItems(r)),
+    getAll: (page = 1, pageSize = 20, unread?: boolean) =>
+      data<NotificationPage>(apiClient.get(`/notifications${qs({ page, pageSize, unread: unread || undefined })}`)),
     markOneRead: (id: string) => data(apiClient.patch(`/notifications/${id}/read`)),
     markAllRead: () => data(apiClient.patch('/notifications/mark-all-read')),
     deleteOne: (id: string) => data(apiClient.delete(`/notifications/${id}`)),
@@ -234,10 +289,48 @@ export const api = {
       data<ApiKeyCreated>(apiClient.post('/api-keys', body)),
     delete: (id: string) => data(apiClient.delete(`/api-keys/${id}`)),
   },
+  /** ADMIN only. */
+  webhooks: {
+    getAll: () => data<WebhookRecord[]>(apiClient.get('/webhooks')),
+    create: (body: { url: string; description?: string; events: WebhookEventId[] }) =>
+      data<WebhookWithSecret>(apiClient.post('/webhooks', body)),
+    update: (id: string, body: { url?: string; description?: string; events?: WebhookEventId[]; active?: boolean }) =>
+      data<WebhookRecord>(apiClient.patch(`/webhooks/${id}`, body)),
+    delete: (id: string) => data(apiClient.delete(`/webhooks/${id}`)),
+    rotateSecret: (id: string) => data<WebhookWithSecret>(apiClient.post(`/webhooks/${id}/rotate-secret`)),
+    sendTest: (id: string) => data<WebhookDelivery>(apiClient.post(`/webhooks/${id}/test`)),
+    getDeliveries: (id: string, page = 1, pageSize = 20) =>
+      data<Page<WebhookDelivery>>(apiClient.get(`/webhooks/${id}/deliveries${qs({ page, pageSize })}`)),
+    redeliver: (id: string, deliveryId: string) =>
+      data<WebhookDelivery>(apiClient.post(`/webhooks/${id}/deliveries/${deliveryId}/redeliver`)),
+  },
+  /** The signed-in person's own account, across workspaces. */
+  account: {
+    get: () => data<Account>(apiClient.get('/account')),
+    update: (body: { name?: string; emailNotifications?: boolean }) => data<Account>(apiClient.patch('/account', body)),
+    /** Signs out every other session. */
+    changePassword: (body: { currentPassword: string; newPassword: string }) =>
+      data(apiClient.post('/account/password', body)),
+    getSessions: () => data<AccountSession[]>(apiClient.get('/account/sessions')),
+    revokeSession: (id: string) => data(apiClient.delete(`/account/sessions/${id}`)),
+    revokeOtherSessions: () => data<{ revoked: number }>(apiClient.post('/account/sessions/revoke-others')),
+    /** 429 when a mail was sent less than a minute ago. */
+    resendVerification: () =>
+      data<{ alreadyVerified: boolean; queued: boolean }>(apiClient.post('/account/verify-email/resend')),
+    /** Works signed out: the emailed token is the proof. */
+    verifyEmail: (token: string) => data(apiClient.post('/auth/verify-email', { token })),
+  },
+  /** Staff grading queue. */
+  grading: {
+    getSubmissions: (params: { status?: SubmissionStatus; courseId?: string; page?: number; pageSize?: number } = {}) =>
+      data<Page<SubmissionRow>>(apiClient.get(`/enrollments/submissions${qs(params)}`)),
+    grade: (submissionId: string, body: { grade: number; feedback?: string }) =>
+      data(apiClient.patch(`/enrollments/submissions/${submissionId}/grade`, body)),
+  },
   /** Learner-facing endpoints (any logged-in role). */
   learner: {
     catalog: (q?: string) => data<Page<unknown>>(apiClient.get(`/enrollments/catalog${qs({ q, pageSize: 100 })}`)),
-    myEnrollments: () => data<Page<unknown>>(apiClient.get('/enrollments/me?pageSize=100')),
+    myEnrollments: () => data<Page<MyEnrollment>>(apiClient.get('/enrollments/me?pageSize=100')),
     myCourse: (courseId: string) => data<MyCourseDetail>(apiClient.get(`/enrollments/me/${courseId}`)),
     getLesson: (lessonId: string) => data<PlayerLesson>(apiClient.get(`/enrollments/lessons/${lessonId}`)),
     completeLesson: (lessonId: string, completed = true) =>
@@ -246,7 +339,12 @@ export const api = {
       data<Outcome>(apiClient.post(`/enrollments/lessons/${lessonId}/quiz/submit`, { answers })),
     submitAssignment: (lessonId: string, content: string) =>
       data<Outcome>(apiClient.post(`/enrollments/lessons/${lessonId}/assignment/submit`, { content })),
-    myCertificates: () => data<Page<unknown>>(apiClient.get('/enrollments/certificates/me?pageSize=100')),
+    myCertificates: () => data<Page<Certificate>>(apiClient.get('/enrollments/certificates/me?pageSize=100')),
+    getCertificate: (idOrNumber: string) =>
+      data<CertificateDetail>(apiClient.get(`/enrollments/certificates/${encodeURIComponent(idOrNumber)}`)),
+    /** Issues (or returns) the certificate of a course that is 100% done. */
+    claimCertificate: (courseId: string) =>
+      data<Certificate>(apiClient.post(`/enrollments/courses/${courseId}/certificate`)),
   },
   /** Unauthenticated public academy endpoints. */
   public: {
@@ -255,6 +353,7 @@ export const api = {
       data<Page<unknown>>(apiClient.get(`/public/workspaces/${slug}/courses${qs({ q, pageSize: 100 })}`)),
     getCourse: (slug: string, idOrSlug: string) =>
       data<PublicCourseDetail>(apiClient.get(`/public/workspaces/${slug}/courses/${idOrSlug}`)),
-    verifyCertificate: (number: string) => data<unknown>(apiClient.get(`/public/certificates/${number}`)),
+    verifyCertificate: (number: string) => 
+      data<CertificateCheck>(apiClient.get(`/public/certificates/${encodeURIComponent(number)}`)),
   },
 };

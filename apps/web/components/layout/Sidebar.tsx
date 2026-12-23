@@ -5,7 +5,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { 
   Home, LayoutDashboard, BarChart2, Settings as SettingsIcon, BookOpen, Layers, ImageIcon, Tags, Grid, MessageSquare, Users, Zap, ChevronDown, ChevronRight, Code, Workflow,
-  GraduationCap,
+  GraduationCap, Award, ClipboardCheck, Webhook,
 } from "lucide-react"
 import { useAuth } from "@/providers/AuthProvider"
 import { filterByRole } from "@/lib/nav"
@@ -66,7 +66,9 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "My learning", icon: GraduationCap, href: "/learn" },
       { label: "Courses", icon: BookOpen, href: "/courses" },
-      { label: "Programs", icon: Layers, href: "/programs", minRole: "INSTRUCTOR" },
+      { label: "Programs", icon: Layers, href: "/programs" },
+      { label: "Certificates", icon: Award, href: "/certificates" },
+      { label: "Grading", icon: ClipboardCheck, href: "/grading", minRole: "INSTRUCTOR" },
       { label: "Media", icon: ImageIcon, href: "/media", minRole: "INSTRUCTOR" },
       { label: "Tags", icon: Tags, href: "/tags", minRole: "INSTRUCTOR" },
       { label: "Widgets", icon: Grid, href: "/widgets", minRole: "INSTRUCTOR" },
@@ -84,6 +86,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "MCP", icon: Zap, href: "/mcp", minRole: "ADMIN" },
       { label: "API", icon: Code, href: "/api-settings", minRole: "ADMIN" },
+      { label: "Webhooks", icon: Webhook, href: "/webhooks", minRole: "ADMIN" },
       { label: "Zapier", icon: Workflow, href: "/zapier", minRole: "ADMIN" },
     ]
   },
@@ -94,10 +97,6 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: SettingsIcon, 
         href: "/settings",
         minRole: "ADMIN",
-        subItems: [
-          { label: "General", href: "/settings/general" },
-          { label: "Billing", href: "/settings/billing" }
-        ]
       },
     ]
   }
@@ -118,9 +117,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           </div>
           <div className="flex items-center gap-2 group-data-[collapsible=icon]:hidden">
             <span className="font-semibold text-sm truncate text-foreground">{workspaceName ?? "GurukulX"}</span>
-            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border/80">
-              Free
-            </span>
           </div>
         </div>
       </SidebarHeader>
@@ -132,9 +128,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               {group.items.map((item) => {
                 const isActive =
                   pathname === item.href ||
-                  (pathname !== "/" &&
-                    item.href !== "/" &&
-                    pathname.startsWith(item.href))
+                  (item.href !== "/" && pathname.startsWith(`${item.href}/`))
 
                 if (item.subItems) {
                   return (

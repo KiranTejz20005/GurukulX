@@ -8,11 +8,12 @@ import { STAFF_ROLES } from '@/lib/auth-types'
 import {
   applyTokenResponse,
   clearSession,
+  getAccessToken,
   hasSessionMarker,
   getSession,
   subscribeSession,
 } from '@/lib/session'
-import { apiClient, authHttp, refreshAccessToken, setSessionEndHandler } from '@/lib/http'
+import { apiClient, authHttp, isOutage, refreshAccessToken, setSessionEndHandler } from '@/lib/http'
 import { isProtectedPath } from '@/lib/route-guard'
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated'
@@ -22,6 +23,12 @@ export interface SignupInput {
   name: string
   password: string
   workspaceName?: string
+}
+
+export interface SessionPatch {
+  user?: Partial<Session['user']>
+  /** applies to the current workspace */
+  workspace?: { name?: string; slug?: string }
 }
 
 export interface AuthContextValue {
@@ -37,6 +44,13 @@ export interface AuthContextValue {
   acceptInvite: (input: { token: string; name?: string; password: string }) => Promise<Session>
   logout: () => Promise<void>
   switchWorkspace: (workspaceId: string) => Promise<Session>
+  /** Shows a change that the API has already saved (name, verified email, workspace name) without a reload. */
+  updateSession: (patch: SessionPatch) => void
+}
+
+function loginUrl(reason: 'expired' | 'offline'): string {
+  const { pathname, search } = window.location
+  return `/login?reason=${reason}&next=${encodeURIComponent(pathname + search)}`
 }
 
 const AuthContext = React.createContext<AuthContextValue | null>(null)
@@ -60,23 +74,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return
     }
     refreshAccessToken()
-      .catch(() => clearSession())
+      .catch((err: unknown) => {
+        if (cancelled) return
+        const outage = isOutage(err)
+        if (!outage) clearSession()
+        // Without this a signed-out visitor would be left on an empty dashboard.
+        if (isProtectedPath(window.location.pathname)) router.replace(loginUrl(outage ? 'offline' : 'expired'))
+      })
       .finally(() => {
         if (!cancelled) setBooted(true)
       })
     return () => {
       cancelled = true
     }
+    // Runs once per page load; the router is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // When the HTTP layer gives up on refreshing, drop caches and send the user to /login.
   React.useEffect(() => {
     setSessionEndHandler(() => {
       queryClient.clear()
-      const { pathname, search } = window.location
-      if (isProtectedPath(pathname)) {
-        router.replace(`/login?reason=expired&next=${encodeURIComponent(pathname + search)}`)
-      }
+      if (isProtectedPath(window.location.pathname)) router.replace(loginUrl('expired'))
     })
     return () => setSessionEndHandler(null)
   }, [queryClient, router])
@@ -110,6 +129,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     [finish, router],
   )
+  const updateSession = React.useCallback((patch: SessionPatch) => {
+    const s = getSession()
+    const token = getAccessToken()
+    if (!s || !token) return
+    applyTokenResponse({
+      accessToken: token,
+      expiresIn: 0,
+      ...s,
+      user: { ...s.user, ...patch.user },
+      workspaces: patch.workspace
+        ? s.workspaces.map((w) => (w.workspaceId === s.workspaceId ? { ...w, ...patch.workspace } : w))
+        : s.workspaces,
+    })
+  }, [])
   const logout = React.useCallback(async () => {
     try {
       if (hasSessionMarker()) await authHttp.post('/auth/logout', {})
@@ -137,8 +170,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       acceptInvite,
       logout,
       switchWorkspace,
+      updateSession,
     }),
-    [status, session, login, signup, acceptInvite, logout, switchWorkspace],
+    [status, session, login, signup, acceptInvite, logout, switchWorkspace, updateSession],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

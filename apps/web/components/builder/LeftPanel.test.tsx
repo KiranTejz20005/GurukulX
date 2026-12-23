@@ -62,4 +62,14 @@ describe("course builder curriculum", () => {
     expect(screen.queryByLabelText("New module title")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /delete module/i })).not.toBeInTheDocument()
   })
+
+  it("shows a failed delete in its dialog only", async () => {
+    setup()
+    await userEvent.click(screen.getByRole("button", { name: "Delete lesson Welcome" }))
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/No fake route for DELETE/)
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    await userEvent.click(screen.getByRole("button", { name: "Delete lesson Basics" }))
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
 })

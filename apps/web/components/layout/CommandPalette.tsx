@@ -3,40 +3,93 @@
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
-import {
-  Search,
-  BookOpen,
-  FolderKanban,
-  FileVideo,
-  Users,
-  MessageSquare,
-  Bot,
-  Code2,
-  Zap,
-  Settings,
-  PlusCircle,
-  ExternalLink,
-  Sparkles,
-  ArrowRight,
-  Clock,
-  Trash2,
-  X
-} from "lucide-react"
+import { BookPlus, ExternalLink, FolderPlus, MessageSquarePlus, Search, Upload, UserPlus, UserRound, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/providers/AuthProvider"
-import { hasRole } from "@/lib/nav"
+import { filterByRole } from "@/lib/nav"
 import type { Role } from "@/lib/auth-types"
+import { NAV_GROUPS } from "@/components/layout/Sidebar"
 
-interface CommandItem {
+interface Command {
+  /** Path to open. A "#" part only tells apart actions that share a page. Also the key in the recent list. */
   id: string
   title: string
   description?: string
   icon: React.ComponentType<{ className?: string }>
-  category: "Navigation" | "Actions" | "Tools" | "Quick Links"
-  keywords?: string[]
-  action: () => void
-  badge?: string
+  keywords?: string
   minRole?: Role
+}
+interface Group {
+  title: string
+  items: Command[]
+}
+
+const ACTIONS: Command[] = [
+  { id: "/#create-course", title: "Create a course", description: "Pick an outline and a title", icon: BookPlus, keywords: "new add", minRole: "INSTRUCTOR" },
+  { id: "/programs/new", title: "Create a program", description: "Group courses into one path", icon: FolderPlus, keywords: "new add track", minRole: "INSTRUCTOR" },
+  { id: "/media#upload", title: "Upload media", description: "Add images, videos and documents", icon: Upload, keywords: "file video image pdf", minRole: "INSTRUCTOR" },
+  { id: "/audience#invite", title: "Invite people", description: "Add learners and teammates", icon: UserPlus, keywords: "member student add", minRole: "INSTRUCTOR" },
+  { id: "/community/new", title: "Create a forum", description: "Start a discussion space", icon: MessageSquarePlus, keywords: "new add discussion", minRole: "INSTRUCTOR" },
+]
+const ACADEMY = "academy"
+
+/** What a page is for, and other words people may search for. Pages and roles come from the sidebar. */
+const PAGE_INFO: Record<string, { description: string; keywords?: string }> = {
+  "/": { description: "Start page" },
+  "/dashboard": { description: "Key numbers of your academy", keywords: "overview" },
+  "/stats/analytics": { description: "Visits and course activity", keywords: "stats reports" },
+  "/stats/compliance": { description: "Status of required training", keywords: "stats reports expiry" },
+  "/setup": { description: "Checklist to get your academy ready", keywords: "start" },
+  "/learn": { description: "Courses you are enrolled in and your progress", keywords: "enrolled" },
+  "/courses": { description: "Courses in this workspace", keywords: "lessons modules catalog" },
+  "/programs": { description: "Courses grouped into paths", keywords: "tracks" },
+  "/certificates": { description: "Certificates you have earned", keywords: "completed" },
+  "/grading": { description: "Submitted assignments", keywords: "grade assignments submissions" },
+  "/media": { description: "Images, videos and documents", keywords: "files storage" },
+  "/tags": { description: "Labels for courses", keywords: "categories" },
+  "/widgets": { description: "Course lists for other websites", keywords: "embed" },
+  "/community": { description: "Discussion forums", keywords: "posts" },
+  "/audience": { description: "Members and invitations", keywords: "people learners students users" },
+  "/mcp": { description: "Using AI tools with the API", keywords: "assistant" },
+  "/api-settings": { description: "Keys for the REST API", keywords: "api keys developer" },
+  "/webhooks": { description: "Send events to your own systems", keywords: "events integration" },
+  "/zapier": { description: "Automate with HTTP requests", keywords: "automation integration" },
+  "/settings": { description: "Name, address and branding of the workspace", keywords: "workspace domain" },
+}
+
+const ACCOUNT: Command = {
+  id: "/account", title: "Your account", description: "Name, email, password and sessions", icon: UserRound, keywords: "profile security devices",
+}
+
+const RECENT_KEY = "gurukulx_recent_commands"
+const MAX_RECENT = 5
+
+function readRecent(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]")
+    return Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string") : []
+  } catch {
+    return []
+  }
+}
+function writeRecent(ids: string[]) {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(ids))
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function pages(role: Role | null): Command[] {
+  const list = NAV_GROUPS.flatMap((g) => filterByRole(g.items, role)).flatMap((item): Command[] =>
+    (item.subItems ?? [item]).map((page) => ({
+      id: page.href,
+      title: page.label,
+      icon: item.icon as Command["icon"],
+      ...PAGE_INFO[page.href],
+    })),
+  )
+  return role ? [...list, ACCOUNT] : list
 }
 
 interface CommandPaletteProps {
@@ -45,468 +98,171 @@ interface CommandPaletteProps {
 }
 
 export function CommandPalette({ isOpen, onOpenChange }: CommandPaletteProps) {
-  const router = useRouter()
-  const { role, workspaces, workspaceId } = useAuth()
-  const academySlug = workspaces.find((w) => w.workspaceId === workspaceId)?.slug
-  const [query, setQuery] = React.useState("")
-  const [selectedIndex, setSelectedIndex] = React.useState(0)
-  const [recentSearches, setRecentSearches] = React.useState<string[]>([])
   const inputRef = React.useRef<HTMLInputElement>(null)
-  const listRef = React.useRef<HTMLDivElement>(null)
-
-  // Load recent searches from localStorage
-  React.useEffect(() => {
-    try {
-      const saved = localStorage.getItem("gurukulx_recent_commands")
-      if (saved) {
-        setRecentSearches(JSON.parse(saved))
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }, [])
-
-  const saveRecentSearch = (term: string) => {
-    if (!term.trim()) return
-    const updated = [term, ...recentSearches.filter((t) => t.toLowerCase() !== term.toLowerCase())].slice(0, 5)
-    setRecentSearches(updated)
-    try {
-      localStorage.setItem("gurukulx_recent_commands", JSON.stringify(updated))
-    } catch {
-      // Ignore
-    }
-  }
-
-  const clearRecentSearches = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    setRecentSearches([])
-    try {
-      localStorage.removeItem("gurukulx_recent_commands")
-    } catch {
-      // Ignore
-    }
-  }
-
-  const handleNavigate = (url: string, title?: string) => {
-    if (title) saveRecentSearch(title)
-    onOpenChange(false)
-    router.push(url)
-  }
-
-  const commandItems: CommandItem[] = React.useMemo(
-    () => [
-      // Quick Actions
-      {
-        id: "action-new-course",
-        minRole: "INSTRUCTOR",
-        title: "Create New Course",
-        description: "Draft a new course with AI assistance or start blank",
-        icon: PlusCircle,
-        category: "Actions",
-        keywords: ["new", "create", "course", "ai", "builder", "draft"],
-        badge: "AI Powered",
-        action: () => handleNavigate("/courses", "Create New Course"),
-      },
-      {
-        id: "action-new-program",
-        minRole: "INSTRUCTOR",
-        title: "Create Program / Cohort",
-        description: "Organize courses into structured learning tracks",
-        icon: FolderKanban,
-        category: "Actions",
-        keywords: ["program", "cohort", "track", "curriculum"],
-        action: () => handleNavigate("/programs", "Create Program"),
-      },
-      {
-        id: "action-upload-media",
-        minRole: "INSTRUCTOR",
-        title: "Upload Media & Assets",
-        description: "Manage videos, images, and course documents",
-        icon: FileVideo,
-        category: "Actions",
-        keywords: ["media", "video", "upload", "file", "asset", "pdf"],
-        action: () => handleNavigate("/media", "Upload Media"),
-      },
-      {
-        id: "action-open-academy",
-        title: "Open Learner Academy",
-        description: "Preview public portal for enrolled students",
-        icon: ExternalLink,
-        category: "Actions",
-        keywords: ["preview", "academy", "portal", "student", "view"],
-        action: () => {
-          onOpenChange(false)
-          window.open(academySlug ? `/${academySlug}` : "/", "_blank")
-        },
-      },
-
-      // Navigation
-      {
-        id: "nav-home",
-        title: "Home / AI Course Builder",
-        description: "Generate courses with prompt-based builder",
-        icon: Sparkles,
-        category: "Navigation",
-        keywords: ["home", "builder", "ai", "prompt", "generator"],
-        action: () => handleNavigate("/", "Home"),
-      },
-      {
-        id: "nav-learn",
-        title: "My learning",
-        description: "Your enrolled courses, progress and certificates",
-        icon: BookOpen,
-        category: "Navigation",
-        keywords: ["learn", "learning", "enrolled", "certificates", "progress"],
-        action: () => handleNavigate("/learn", "My learning"),
-      },
-      {
-        id: "nav-courses",
-        title: "Courses Library",
-        description: "View, edit, and manage all your courses",
-        icon: BookOpen,
-        category: "Navigation",
-        keywords: ["courses", "lessons", "modules", "curriculum"],
-        action: () => handleNavigate("/courses", "Courses Library"),
-      },
-      {
-        id: "nav-programs",
-        minRole: "INSTRUCTOR",
-        title: "Programs",
-        description: "Structured learning paths and certificate tracks",
-        icon: FolderKanban,
-        category: "Navigation",
-        keywords: ["programs", "degrees", "tracks", "paths"],
-        action: () => handleNavigate("/programs", "Programs"),
-      },
-      {
-        id: "nav-media",
-        minRole: "INSTRUCTOR",
-        title: "Media Library",
-        description: "Video hosting, documents, and media management",
-        icon: FileVideo,
-        category: "Navigation",
-        keywords: ["media", "storage", "video", "cdn", "assets"],
-        action: () => handleNavigate("/media", "Media Library"),
-      },
-      {
-        id: "nav-community",
-        title: "Community Discussions",
-        description: "Learner engagement, questions, and discussion boards",
-        icon: MessageSquare,
-        category: "Navigation",
-        keywords: ["community", "forums", "discussion", "chat", "comments"],
-        action: () => handleNavigate("/community", "Community Discussions"),
-      },
-      {
-        id: "nav-audience",
-        minRole: "INSTRUCTOR",
-        title: "Audience & Learners",
-        description: "Student rosters, progress tracking, and enrollments",
-        icon: Users,
-        category: "Navigation",
-        keywords: ["audience", "students", "learners", "users", "enrollment"],
-        action: () => handleNavigate("/audience", "Audience & Learners"),
-      },
-
-      // Tools & Integrations
-      {
-        id: "tool-mcp",
-        minRole: "ADMIN",
-        title: "MCP Server Integration",
-        description: "Connect Model Context Protocol tools & agents",
-        icon: Bot,
-        category: "Tools",
-        keywords: ["mcp", "model context protocol", "agent", "ai", "llm"],
-        badge: "Beta",
-        action: () => handleNavigate("/mcp", "MCP Server Integration"),
-      },
-      {
-        id: "tool-api",
-        minRole: "ADMIN",
-        title: "API Keys & Developer Webhooks",
-        description: "Manage REST endpoints and developer credentials",
-        icon: Code2,
-        category: "Tools",
-        keywords: ["api", "keys", "webhook", "endpoints", "dev"],
-        action: () => handleNavigate("/api-settings", "API Keys"),
-      },
-      {
-        id: "tool-zapier",
-        minRole: "ADMIN",
-        title: "Zapier & Webhooks Automation",
-        description: "Connect 5000+ apps with event triggers",
-        icon: Zap,
-        category: "Tools",
-        keywords: ["zapier", "automation", "triggers", "workflows"],
-        action: () => handleNavigate("/zapier", "Zapier Automation"),
-      },
-      {
-        id: "tool-settings",
-        minRole: "ADMIN",
-        title: "Workspace & Organization Settings",
-        description: "Custom domain, branding, billing, and team roles",
-        icon: Settings,
-        category: "Tools",
-        keywords: ["settings", "admin", "config", "billing", "domain", "branding"],
-        action: () => handleNavigate("/settings", "Settings"),
-      },
-    ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [academySlug]
-  )
-
-  const visibleItems = React.useMemo(
-    () => commandItems.filter((i) => hasRole(role, i.minRole ?? "STUDENT")),
-    [commandItems, role]
-  )
-
-  // Filter items based on query
-  const filteredItems = React.useMemo(() => {
-    if (!query.trim()) return visibleItems
-
-    const terms = query.toLowerCase().split(" ").filter(Boolean)
-    return visibleItems.filter((item) => {
-      const matchText = [
-        item.title,
-        item.description || "",
-        item.category,
-        ...(item.keywords || []),
-      ]
-        .join(" ")
-        .toLowerCase()
-
-      return terms.every((term) => matchText.includes(term))
-    })
-  }, [visibleItems, query])
-
-  // Reset selection index on search change
-  React.useEffect(() => {
-    setSelectedIndex(0)
-  }, [query])
-
-  // Focus input on open
-  React.useEffect(() => {
-    if (isOpen) {
-      setQuery("")
-      setSelectedIndex(0)
-      setTimeout(() => {
-        inputRef.current?.focus()
-      }, 50)
-    }
-  }, [isOpen])
-
-  // Keyboard navigation
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault()
-      setSelectedIndex((prev) => (prev < filteredItems.length - 1 ? prev + 1 : 0))
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault()
-      setSelectedIndex((prev) => (prev > 0 ? prev - 1 : filteredItems.length - 1))
-    } else if (e.key === "Enter") {
-      e.preventDefault()
-      if (filteredItems[selectedIndex]) {
-        filteredItems[selectedIndex].action()
-      }
-    } else if (e.key === "Escape") {
-      e.preventDefault()
-      onOpenChange(false)
-    }
-  }
-
-  // Scroll active item into view
-  React.useEffect(() => {
-    if (!listRef.current) return
-    const activeEl = listRef.current.querySelector<HTMLElement>(`[data-index="${selectedIndex}"]`)
-    if (activeEl) {
-      activeEl.scrollIntoView({ block: "nearest" })
-    }
-  }, [selectedIndex])
-
-  // Group filtered items by category
-  const groupedItems = React.useMemo(() => {
-    const groups: Record<string, CommandItem[]> = {}
-    filteredItems.forEach((item) => {
-      const categoryItems = groups[item.category] || []
-      categoryItems.push(item)
-      groups[item.category] = categoryItems
-    })
-    return groups
-  }, [filteredItems])
-
   return (
     <DialogPrimitive.Root open={isOpen} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/75" />
         <DialogPrimitive.Content
-          onKeyDown={handleKeyDown}
-          className="fixed left-[50%] top-[20%] sm:top-[25%] z-50 w-[95vw] max-w-2xl translate-x-[-50%] overflow-hidden rounded-2xl border border-border/80 bg-background/95 shadow-2xl backdrop-blur-xl duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-top-[15%] data-[state=open]:slide-in-from-top-[15%]"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault()
+            inputRef.current?.focus()
+          }}
+          className="fixed left-1/2 top-4 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-1rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl sm:top-[15%] sm:max-h-[70dvh]"
         >
-          {/* Header Search Input */}
-          <div className="flex items-center border-b border-border/60 px-4 py-3.5 gap-3 bg-muted/20">
-            <Search className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Type a command, page, action, or press Esc to exit..."
-              className="flex h-7 w-full rounded-md bg-transparent text-sm font-medium outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:opacity-50 text-foreground"
-            />
-            {query && (
-              <button
-                onClick={() => setQuery("")}
-                className="p-1 text-muted-foreground hover:text-foreground rounded-md hover:bg-muted/50 transition-colors"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-            <kbd className="hidden sm:inline-flex items-center gap-1 rounded bg-muted/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground border border-border">
-              ESC
-            </kbd>
-          </div>
-
-          {/* Quick Recent Badges when query is empty */}
-          {!query && recentSearches.length > 0 && (
-            <div className="flex items-center justify-between px-4 py-2 bg-muted/10 border-b border-border/40 text-xs text-muted-foreground">
-              <div className="flex items-center gap-2 overflow-x-auto py-0.5 no-scrollbar">
-                <Clock className="w-3.5 h-3.5 shrink-0" />
-                <span className="shrink-0 text-[11px] font-medium">Recent:</span>
-                {recentSearches.map((term) => (
-                  <button
-                    key={term}
-                    onClick={() => setQuery(term)}
-                    className="shrink-0 bg-muted/40 hover:bg-muted border border-border/60 hover:text-foreground text-[11px] px-2 py-0.5 rounded-full transition-colors"
-                  >
-                    {term}
-                  </button>
-                ))}
-              </div>
-              <button
-                onClick={clearRecentSearches}
-                title="Clear recent searches"
-                className="shrink-0 text-[10px] text-muted-foreground/70 hover:text-destructive transition-colors ml-2"
-              >
-                <Trash2 className="w-3 h-3 inline mr-1" />
-                Clear
-              </button>
-            </div>
-          )}
-
-          {/* Results List */}
-          <div
-            ref={listRef}
-            className="max-h-[380px] overflow-y-auto p-2 scrollbar-thin"
-          >
-            {filteredItems.length === 0 ? (
-              <div className="py-12 text-center text-sm text-muted-foreground flex flex-col items-center justify-center gap-2">
-                <Search className="w-8 h-8 opacity-30 stroke-[1.5]" />
-                <p className="font-medium text-foreground">No results found for &ldquo;{query}&rdquo;</p>
-                <p className="text-xs text-muted-foreground">
-                  Try searching for keywords like &ldquo;course&rdquo;, &ldquo;media&rdquo;, &ldquo;api&rdquo;, or &ldquo;settings&rdquo;.
-                </p>
-              </div>
-            ) : (
-              Object.entries(groupedItems).map(([category, items]) => (
-                <div key={category} className="mb-3 last:mb-0">
-                  <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-                    {category}
-                  </div>
-                  <div className="space-y-1">
-                    {items.map((item) => {
-                      const globalIndex = filteredItems.findIndex((i) => i.id === item.id)
-                      const isSelected = globalIndex === selectedIndex
-
-                      const Icon = item.icon
-
-                      return (
-                        <div
-                          key={item.id}
-                          data-index={globalIndex}
-                          onClick={() => item.action()}
-                          onMouseEnter={() => setSelectedIndex(globalIndex)}
-                          className={cn(
-                            "group flex items-center justify-between rounded-xl px-3 py-2.5 text-sm cursor-pointer transition-all select-none",
-                            isSelected
-                              ? "bg-primary text-primary-foreground shadow-sm shadow-primary/25"
-                              : "hover:bg-muted/60 text-foreground"
-                          )}
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div
-                              className={cn(
-                                "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors",
-                                isSelected
-                                  ? "bg-primary-foreground/15 border-primary-foreground/20 text-primary-foreground"
-                                  : "bg-muted/40 border-border/80 text-muted-foreground group-hover:text-foreground"
-                              )}
-                            >
-                              <Icon className="h-4 w-4" />
-                            </div>
-                            <div className="flex flex-col min-w-0">
-                              <span className="font-medium truncate flex items-center gap-2">
-                                {item.title}
-                                {item.badge && (
-                                  <span
-                                    className={cn(
-                                      "text-[10px] font-semibold px-1.5 py-0.2 rounded-full border",
-                                      isSelected
-                                        ? "bg-primary-foreground/20 border-primary-foreground/30 text-primary-foreground"
-                                        : "bg-primary/10 border-primary/20 text-primary"
-                                    )}
-                                  >
-                                    {item.badge}
-                                  </span>
-                                )}
-                              </span>
-                              {item.description && (
-                                <span
-                                  className={cn(
-                                    "text-xs truncate transition-colors",
-                                    isSelected
-                                      ? "text-primary-foreground/80"
-                                      : "text-muted-foreground"
-                                  )}
-                                >
-                                  {item.description}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          <ArrowRight
-                            className={cn(
-                              "h-4 w-4 shrink-0 transition-transform duration-200",
-                              isSelected
-                                ? "opacity-100 translate-x-0"
-                                : "opacity-0 -translate-x-1"
-                            )}
-                          />
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* Footer Controls / Shortcuts */}
-          <div className="flex items-center justify-between border-t border-border/60 bg-muted/30 px-4 py-2.5 text-[11px] text-muted-foreground">
-            <div className="flex items-center gap-4">
-              <span className="flex items-center gap-1.5">
-                <kbd className="rounded bg-background px-1.5 py-0.5 border border-border text-[10px] font-mono">↑</kbd>
-                <kbd className="rounded bg-background px-1.5 py-0.5 border border-border text-[10px] font-mono">↓</kbd>
-                <span>to navigate</span>
-              </span>
-              <span className="flex items-center gap-1.5">
-                <kbd className="rounded bg-background px-1.5 py-0.5 border border-border text-[10px] font-mono">↵</kbd>
-                <span>to select</span>
-              </span>
-            </div>
-            <span className="text-muted-foreground/80">GurukulX Command Center</span>
-          </div>
+          <DialogPrimitive.Title className="sr-only">Search pages and actions</DialogPrimitive.Title>
+          <DialogPrimitive.Description className="sr-only">
+            Type to filter, use the arrow keys to choose and Enter to open.
+          </DialogPrimitive.Description>
+          {/* Mounted only while open, so every opening starts fresh. */}
+          <Palette inputRef={inputRef} close={() => onOpenChange(false)} />
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+  )
+}
+
+function Palette({ inputRef, close }: { inputRef: React.RefObject<HTMLInputElement | null>; close: () => void }) {
+  const router = useRouter()
+  const { role, workspaces, workspaceId } = useAuth()
+  const slug = workspaces.find((w) => w.workspaceId === workspaceId)?.slug
+  const baseId = React.useId()
+  const [query, setQuery] = React.useState("")
+  const [selected, setSelected] = React.useState(0)
+  const [recent, setRecent] = React.useState(readRecent)
+  const listRef = React.useRef<HTMLDivElement>(null)
+
+  const groups = React.useMemo((): Group[] => {
+    const actions = filterByRole(ACTIONS, role)
+    if (slug) actions.push({ id: ACADEMY, title: "Open public academy", description: "Opens in a new tab", icon: ExternalLink, keywords: "site preview catalog" })
+    const all: Group[] = [{ title: "Pages", items: pages(role) }, { title: "Actions", items: actions }]
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+    if (terms.length === 0) {
+      const known = new Map(all.flatMap((g) => g.items).map((c) => [c.id, c]))
+      const items = recent.flatMap((id) => known.get(id) ?? [])
+      const rest = all.map((g) => ({ ...g, items: g.items.filter((c) => !items.includes(c)) }))
+      return [{ title: "Recent", items }, ...rest].filter((g) => g.items.length > 0)
+    }
+    const matches = (c: Command) => {
+      const text = `${c.title} ${c.description ?? ""} ${c.keywords ?? ""}`.toLowerCase()
+      return terms.every((t) => text.includes(t))
+    }
+    return all.map((g) => ({ ...g, items: g.items.filter(matches) })).filter((g) => g.items.length > 0)
+  }, [role, slug, query, recent])
+  const flat = groups.flatMap((g) => g.items)
+  const optionId = (index: number) => `${baseId}-option-${index}`
+
+  const run = (c: Command) => {
+    writeRecent([c.id, ...recent.filter((id) => id !== c.id)].slice(0, MAX_RECENT))
+    close()
+    if (c.id === ACADEMY) window.open(`/${slug}`, "_blank", "noopener,noreferrer")
+    else router.push(c.id.split("#")[0] ?? "/")
+  }
+
+  // On the field only: buttons next to it keep their own Enter key.
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || flat.length === 0) return
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault()
+      setSelected((i) => (i + (e.key === "ArrowDown" ? 1 : flat.length - 1)) % flat.length)
+    } else if (e.key === "Enter") {
+      e.preventDefault()
+      const c = flat[selected]
+      if (c) run(c)
+    }
+  }
+
+  React.useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" })
+  }, [selected, query])
+
+  let index = -1
+  return (
+    <>
+      <div className="flex items-center gap-2 border-b border-border pl-4 pr-2">
+        <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-label="Search pages and actions"
+          aria-expanded={flat.length > 0}
+          aria-controls={`${baseId}-list`}
+          aria-autocomplete="list"
+          aria-activedescendant={flat.length > 0 ? optionId(selected) : undefined}
+          autoComplete="off"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            setSelected(0)
+          }}
+          onKeyDown={onKeyDown}
+          placeholder="Search pages and actions"
+          className="h-12 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground sm:text-sm"
+        />
+        <DialogPrimitive.Close
+          aria-label="Close search"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="h-4 w-4" aria-hidden />
+        </DialogPrimitive.Close>
+      </div>
+
+      <p role="status" className={flat.length === 0 ? "px-4 py-10 text-center text-sm text-muted-foreground" : "sr-only"}>
+        {flat.length === 0 ? `No page or action matches "${query}".` : query ? `${flat.length} results` : ""}
+      </p>
+
+      <div ref={listRef} id={`${baseId}-list`} role="listbox" aria-label="Pages and actions" className="min-h-0 flex-1 overflow-y-auto p-2">
+        {groups.map((g) => (
+          <div key={g.title} role="group" aria-labelledby={`${baseId}-${g.title}`} className="mb-2 last:mb-0">
+            <div id={`${baseId}-${g.title}`} className="px-3 py-1.5 text-xs font-semibold text-muted-foreground">{g.title}</div>
+            {g.items.map((c) => {
+              index += 1
+              const i = index
+              const active = i === selected
+              return (
+                <div
+                  key={c.id}
+                  id={optionId(i)}
+                  role="option"
+                  aria-selected={active}
+                  onClick={() => run(c)}
+                  onMouseMove={() => { if (!active) setSelected(i) }}
+                  className={cn(
+                    "flex cursor-pointer select-none items-center gap-3 rounded-lg px-3 py-2 text-sm",
+                    active ? "bg-primary text-primary-foreground" : "text-foreground",
+                  )}
+                >
+                  <c.icon className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{c.title}</span>
+                    {c.description ? (
+                      <span className={cn("block truncate text-xs", active ? "text-primary-foreground" : "text-muted-foreground")}>{c.description}</span>
+                    ) : null}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        ))}
+      </div>
+
+      {recent.length > 0 && !query ? (
+        <div className="border-t border-border p-1 text-right">
+          <button
+            type="button"
+            onClick={() => {
+              setRecent([])
+              setSelected(0)
+              writeRecent([])
+              inputRef.current?.focus()
+            }}
+            className="h-9 rounded-md px-3 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Clear recent
+          </button>
+        </div>
+      ) : null}
+    </>
   )
 }

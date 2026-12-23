@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import {
   ChevronsUpDown,
   Sun,
@@ -13,12 +14,14 @@ import {
   LogOut,
   Check,
   Plus,
+  UserRound,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/providers/AuthProvider"
 import { useTheme } from "@/hooks/useTheme"
 import { FeedbackDialog } from "@/components/layout/FeedbackDialog"
 import { CreateWorkspaceDialog } from "@/components/layout/CreateWorkspaceDialog"
+import { SUPPORT_EMAIL } from "@/components/layout/support"
 import { WhatsNewDialog } from "@/components/layout/WhatsNewDialog"
 
 export function UserNavPopover() {
@@ -81,7 +84,7 @@ export function UserNavPopover() {
     <div className="relative w-full" ref={dropdownRef}>
       {/* Popover Dropdown Panel positioned above the trigger */}
       {isOpen && (
-        <div className="absolute bottom-full mb-2 left-0 w-64 sm:w-72 rounded-2xl border border-border bg-popover/98 backdrop-blur-xl shadow-2xl p-1.5 z-50 animate-in fade-in-0 zoom-in-95 slide-in-from-bottom-2 duration-150">
+        <div className="absolute bottom-full mb-2 left-0 w-64 sm:w-72 max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-2xl border border-border bg-popover/98 backdrop-blur-xl shadow-2xl p-1.5 z-50 animate-in fade-in-0 zoom-in-95 slide-in-from-bottom-2 duration-150">
           {/* User Profile Header */}
           <div className="flex items-center gap-3 p-2.5 rounded-xl bg-muted/30 border border-border/40">
             <div aria-hidden className="w-9 h-9 rounded-full bg-primary/10 text-primary border border-border/80 flex items-center justify-center text-xs font-semibold shrink-0">
@@ -121,6 +124,14 @@ export function UserNavPopover() {
           ) : null}
 
           <div className="h-px bg-border/60 my-1.5" />
+          <Link
+            href="/account"
+            onClick={() => setIsOpen(false)}
+            className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors text-left"
+          >
+            <UserRound className="w-4 h-4 shrink-0" aria-hidden />
+            <span>Your account</span>
+          </Link>
           <button
             type="button"
             onClick={() => {
@@ -137,13 +148,15 @@ export function UserNavPopover() {
           {/* Theme Selector Segmented Control */}
           <div className="flex items-center justify-between px-3 py-2 text-xs">
             <span className="font-medium text-foreground">Theme</span>
-            <div className="flex items-center p-0.5 rounded-lg bg-muted/60 border border-border/80 gap-0.5">
+            <div role="group" aria-label="Theme" className="flex items-center p-0.5 rounded-lg bg-muted/60 border border-border/80 gap-0.5">
               <button
                 type="button"
                 onClick={() => setTheme("light")}
-                title="Light Mode"
+                aria-label="Light theme"
+                aria-pressed={theme === "light"}
+                title="Light"
                 className={cn(
-                  "p-1.5 rounded-md transition-all cursor-pointer",
+                  "p-2.5 md:p-1.5 rounded-md transition-all cursor-pointer",
                   theme === "light"
                     ? "bg-background text-foreground shadow-2xs font-semibold"
                     : "text-muted-foreground hover:text-foreground"
@@ -154,9 +167,11 @@ export function UserNavPopover() {
               <button
                 type="button"
                 onClick={() => setTheme("dark")}
-                title="Dark Mode"
+                aria-label="Dark theme"
+                aria-pressed={theme === "dark"}
+                title="Dark"
                 className={cn(
-                  "p-1.5 rounded-md transition-all cursor-pointer",
+                  "p-2.5 md:p-1.5 rounded-md transition-all cursor-pointer",
                   theme === "dark"
                     ? "bg-background text-foreground shadow-2xs font-semibold"
                     : "text-muted-foreground hover:text-foreground"
@@ -167,9 +182,11 @@ export function UserNavPopover() {
               <button
                 type="button"
                 onClick={() => setTheme("system")}
-                title="System Preference"
+                aria-label="Same as device"
+                aria-pressed={theme === "system"}
+                title="Same as device"
                 className={cn(
-                  "p-1.5 rounded-md transition-all cursor-pointer",
+                  "p-2.5 md:p-1.5 rounded-md transition-all cursor-pointer",
                   theme === "system"
                     ? "bg-background text-foreground shadow-2xs font-semibold"
                     : "text-muted-foreground hover:text-foreground"
@@ -218,7 +235,7 @@ export function UserNavPopover() {
             </a>
 
             <a
-              href="mailto:support@gurukulx.dev"
+              href={`mailto:${SUPPORT_EMAIL}`}
               onClick={() => setIsOpen(false)}
               className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors cursor-pointer text-left"
             >

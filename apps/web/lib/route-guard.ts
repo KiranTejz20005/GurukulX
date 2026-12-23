@@ -20,9 +20,13 @@ export const PROTECTED_PREFIXES = [
   '/settings',
   '/stats',
   '/onboarding',
+  '/account',
+  '/grading',
+  '/webhooks',
+  '/certificates',
 ] as const
 
-export const AUTH_PAGES = ['/login', '/signup', '/forgot-password', '/reset-password', '/accept-invite'] as const
+export const AUTH_PAGES = ['/login', '/signup', '/forgot-password', '/reset-password', '/accept-invite', '/verify-email'] as const
 
 export function isProtectedPath(pathname: string): boolean {
   if (pathname === '/') return true // dashboard home lives at "/"
@@ -33,6 +37,8 @@ export function isProtectedPath(pathname: string): boolean {
 export function safeNext(next: string | null | undefined, fallback = '/dashboard'): string {
   if (!next) return fallback
   if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return fallback
+  // Browsers drop tabs and newlines from addresses, which would turn "/<tab>/evil.example" into another site.
+  if ([...next].some((c) => c < ' ' || c === '\\')) return fallback
   if (/^\/(login|signup)(\/|\?|$)/.test(next)) return fallback
   return next
 }

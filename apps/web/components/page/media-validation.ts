@@ -11,12 +11,20 @@ export const ALLOWED_MIME = [
 ]
 
 export const ACCEPT_ATTR = ".png,.jpg,.jpeg,.gif,.webp,.avif,.svg,.mp4,.webm,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.md"
+export const VIDEO_ACCEPT_ATTR = ".mp4,.webm"
+
+const isUntypedMarkdown = (file: { name: string; type: string }) => file.type === "" && /\.md$/i.test(file.name)
+
+/** Browsers often know no type for .md files. They would be sent as application/octet-stream, which the API refuses. */
+export function withKnownType(file: File): File {
+  return isUntypedMarkdown(file) ? new File([file], file.name, { type: "text/markdown", lastModified: file.lastModified }) : file
+}
 
 /** Returns an error message, or null when the file may be uploaded. */
-export function validateMediaFile(file: { name: string; type: string; size: number }): string | null {
+export function validateMediaFile(file: { name: string; type: string; size: number }, { videoOnly = false } = {}): string | null {
   if (file.size === 0) return `${file.name} is empty.`
   if (file.size > MAX_UPLOAD_BYTES) return `${file.name} is larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`
-  const mdByName = file.type === "" && /\.md$/i.test(file.name)
-  if (!ALLOWED_MIME.includes(file.type) && !mdByName) return `${file.name}: this file type is not allowed.`
+  if (!ALLOWED_MIME.includes(file.type) && !isUntypedMarkdown(file)) return `${file.name}: this file type is not allowed.`
+  if (videoOnly && !file.type.startsWith("video/")) return `${file.name} is not a video. Choose an MP4 or WebM file.`
   return null
 }

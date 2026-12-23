@@ -58,8 +58,8 @@ export function PasswordRules({ value }: { value: string }) {
       {PASSWORD_RULES.map((r) => {
         const ok = r.test(value)
         return (
-          <li key={r.id} className={`flex items-center gap-1.5 ${ok ? "text-emerald-500" : ""}`}>
-            {ok ? <Check className="w-3 h-3" aria-hidden /> : <Circle className="w-3 h-3" aria-hidden />}
+          <li key={r.id} className={`flex items-center gap-1.5 ${ok ? "text-foreground" : ""}`}>
+            {ok ? <Check className="w-3 h-3 text-success" aria-hidden /> : <Circle className="w-3 h-3" aria-hidden />}
             <span>{r.label}</span>
             <span className="sr-only">{ok ? " (met)" : " (not met)"}</span>
           </li>

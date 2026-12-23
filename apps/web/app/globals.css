@@ -31,12 +31,18 @@
     --warning: 38 92% 50%; /* #F59E0B */
     --warning-foreground: 210 40% 98%;
 
-    --destructive: 0 84% 60%; /* #EF4444 */
+    --destructive: 0 72% 51%; /* #DC2626: white button text needs 4.5:1 */
     --destructive-foreground: 210 40% 98%;
 
     --border: 220 13% 91%; /* #E5E7EB */
     --input: 220 13% 91%;
     --ring: 243 75% 59%;
+
+    /* The same colours when used for text on a page or tinted background (WCAG AA, 4.5:1). */
+    --primary-text: 243 75% 59%;
+    --success-text: 142 76% 26%;
+    --warning-text: 28 90% 31%;
+    --destructive-text: 0 72% 45%;
 
     --radius-card: 16px;
     --radius-button: 12px;
@@ -80,8 +86,13 @@
     --warning: 38 92% 50%;
     --warning-foreground: 0 0% 98%;
 
-    --destructive: 0 84% 60%;
+    --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 98%;
+
+    --primary-text: 243 90% 78%;
+    --success-text: 142 71% 45%;
+    --warning-text: 38 92% 50%;
+    --destructive-text: 0 90% 71%;
 
     --border: 240 5% 15%;
     --input: 240 5% 15%;

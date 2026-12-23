@@ -44,8 +44,8 @@ describe('LoginForm', () => {
     expect(getAccessToken()).toBe('access-1')
   })
 
-  it('ignores an unsafe next param', async () => {
-    search = 'next=//evil.com'
+  it.each(['//evil.com', 'https://evil.com', '/%09/evil.com', '/%5Cevil.com'])('ignores an unsafe next param %s', async (target) => {
+    search = `next=${target}`
     fakeHttp(() => ({ status: 200, data: tokenResponse() }))
     renderWithProviders(<LoginForm />)
     await userEvent.type(screen.getByLabelText('Email'), 'a@b.co')
@@ -72,12 +72,15 @@ describe('LoginForm', () => {
         { workspaceId: 'w2', name: 'Beta', slug: 'beta', role: 'STUDENT' },
       ],
     })
-    fakeHttp(() => ({ status: 200, data: two }))
+    const calls = fakeHttp(() => ({ status: 200, data: two }))
     renderWithProviders(<LoginForm />)
     await userEvent.type(screen.getByLabelText('Email'), 'a@b.co')
     await userEvent.type(screen.getByLabelText('Password'), 'Secret123')
     await userEvent.click(screen.getByRole('button', { name: /sign in/i }))
     await userEvent.click(await screen.findByRole('button', { name: /beta/i }))
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard'))
+    // moves the session instead of leaving a second one behind
+    expect(calls.map((c) => c.url)).toEqual(['/auth/login', '/auth/switch-workspace'])
+    expect(JSON.parse(calls[1]!.data)).toEqual({ workspaceId: 'w2' })
   })
 })

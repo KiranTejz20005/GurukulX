@@ -63,4 +63,53 @@ describe("API keys page", () => {
     expect(await screen.findByText(/do not have access/i)).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /create key/i })).not.toBeInTheDocument()
   })
+
+  async function openForm() {
+    renderPage(<ApiSettingsPage />)
+    await userEvent.click((await screen.findAllByRole("button", { name: /create key/i }))[0]!)
+    await userEvent.type(await screen.findByLabelText("Name"), "Reports")
+    return within(screen.getByRole("dialog"))
+  }
+  const createRoute = (method: string) => (method === "get" ? { data: existing } : { status: 201, data: { ...existing[0], key: FULL_KEY } })
+
+  it("sends one scope per chosen area", async () => {
+    const calls = fakeApi(createRoute)
+    const dialog = await openForm()
+    await userEvent.click(dialog.getByLabelText("Only the areas I choose"))
+    await userEvent.selectOptions(dialog.getByLabelText("Courses, programs and tags"), "read")
+    await userEvent.selectOptions(dialog.getByLabelText("Members and invitations"), "write")
+    await userEvent.click(dialog.getByRole("button", { name: "Create key" }))
+    await screen.findByLabelText("New API key")
+    expect(calls.find((c) => c.method === "post")?.body).toEqual({ name: "Reports", scopes: ["courses:read", "audience:write"] })
+  })
+
+  it("never turns an empty selection into a key with full access", async () => {
+    const calls = fakeApi(createRoute)
+    const dialog = await openForm()
+    await userEvent.click(dialog.getByLabelText("Only the areas I choose"))
+    await userEvent.click(dialog.getByRole("button", { name: "Create key" }))
+    expect(dialog.getByRole("alert")).toHaveTextContent(/at least one area/)
+    expect(calls.some((c) => c.method === "post")).toBe(false)
+  })
+
+  it("lists what each key may do, when it expires and whether it still works", async () => {
+    fakeApi(() => ({ data: [
+      { ...existing[0], id: "a", name: "Open", scopes: [] },
+      { ...existing[0], id: "b", name: "Limited", scopes: ["media:write", "analytics:read"], expiresAt: "2020-01-01T00:00:00Z" },
+    ] }))
+    renderPage(<ApiSettingsPage />)
+    const open = (await screen.findByText("Open")).closest("tr")!
+    expect(open).toHaveTextContent("Full instructor access")
+    expect(open).toHaveTextContent("Active")
+    const limited = screen.getByText("Limited").closest("tr")!
+    expect(limited).toHaveTextContent("Media library: read and write")
+    expect(limited).toHaveTextContent("Analytics and compliance: read")
+    expect(limited).toHaveTextContent("Expired")
+  })
+
+  it("shows an example with the header the API reads", async () => {
+    fakeApi(() => ({ data: existing }))
+    renderPage(<ApiSettingsPage />)
+    expect(await screen.findByLabelText("Example request")).toHaveTextContent(/\/courses" -H "x-api-key: /)
+  })
 })

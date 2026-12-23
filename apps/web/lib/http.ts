@@ -27,6 +27,12 @@ export function setSessionEndHandler(h: SessionEndHandler | null) {
 
 let refreshPromise: Promise<string> | null = null
 
+/** The API is down or busy: says nothing about whether the session is still valid. */
+export function isOutage(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) return false
+  return !err.response || err.response.status >= 500 || err.response.status === 429
+}
+
 /** One shared in-flight refresh; every concurrent 401 awaits the same promise. */
 export function refreshAccessToken(): Promise<string> {
   if (!refreshPromise) {
@@ -52,7 +58,7 @@ function endSession() {
     sessionEndHandler('expired')
   } else if (typeof window !== 'undefined') {
     const { pathname, search } = window.location
-    if (!/^\/(login|signup|forgot-password|reset-password|accept-invite)/.test(pathname)) {
+    if (!/^\/(login|signup|forgot-password|reset-password|accept-invite|verify-email|verify)(\/|$)/.test(pathname)) {
       window.location.assign(
         `/login?reason=expired&next=${encodeURIComponent(pathname + search)}`,
       )
@@ -60,8 +66,23 @@ function endSession() {
   }
 }
 
-apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = getAccessToken()
+/**
+ * After a full page load the token is not in memory yet. A request made then waits for the session to be restored;
+ * sent without a token it would be refused, or answered as if the visitor were signed out.
+ */
+async function restoredToken(): Promise<string | null> {
+  if (!hasSessionMarker()) return null
+  try {
+    return await refreshAccessToken()
+  } catch (err) {
+    if (isOutage(err)) throw err
+    clearSession() // the session has ended; a public page still works without it
+    return null
+  }
+}
+
+apiClient.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
+  const token = getAccessToken() ?? (await restoredToken())
   if (token) config.headers.set('Authorization', `Bearer ${token}`)
   return config
 })
@@ -80,7 +101,9 @@ apiClient.interceptors.response.use(
       const token = await refreshAccessToken()
       original.headers.set('Authorization', `Bearer ${token}`)
       return apiClient(original)
-    } catch {
+    } catch (refreshError) {
+      // A server that is down or busy says nothing about the session, so keep it and report that instead.
+      if (isOutage(refreshError)) return Promise.reject(refreshError)
       endSession()
       return Promise.reject(error)
     }

@@ -24,7 +24,7 @@ export default function DashboardPage() {
   const activity = useQuery({ queryKey: ["dash", "activity"], queryFn: api.dash.getLoginActivity, enabled })
   const orgSlug = workspaces.find((w) => w.workspaceId === workspaceId)?.slug
 
-  if (!isStaff) return null
+  if (!isStaff) return <ListSkeleton />
   const refetchAll = () => { void stats.refetch(); void certs.refetch(); void activity.refetch() }
   const refreshing = stats.isFetching || certs.isFetching || activity.isFetching
   const hour = new Date().getHours()
@@ -61,25 +61,26 @@ export default function DashboardPage() {
       <div className="grid gap-6 lg:grid-cols-2">
         <section aria-labelledby="top-h" className="rounded-xl border border-border bg-card p-5">
           <h2 id="top-h" className="mb-4 font-semibold">Top courses</h2>
-          {stats.isError ? <ErrorState error={stats.error} onRetry={() => void stats.refetch()} /> : (stats.data?.topCourses ?? []).length === 0 && !stats.isLoading ? (
+          {stats.isLoading ? <ListSkeleton rows={3} label="Loading courses" /> : stats.isError ? <ErrorState error={stats.error} onRetry={() => void stats.refetch()} /> : (stats.data?.topCourses ?? []).length === 0 ? (
             <EmptyState title="No courses yet" description="Create a course to see enrollments here." action={<Link href="/courses" className="text-sm font-medium text-primary hover:underline">Go to courses</Link>} />
           ) : (
             <ol className="space-y-3">
               {(stats.data?.topCourses ?? []).map((c: { id: string; title: string; enrollments: number }) => (
-                <li key={c.id} className="flex items-center justify-between text-sm"><Link href={`/courses/${c.id}/builder`} className="hover:underline">{c.title}</Link><span className="text-muted-foreground">{c.enrollments} enrolled</span></li>
+                <li key={c.id} className="flex items-center justify-between gap-3 text-sm"><Link href={`/courses/${c.id}/builder`} className="min-w-0 break-words hover:underline">{c.title}</Link><span className="shrink-0 text-muted-foreground">{c.enrollments} enrolled</span></li>
               ))}
             </ol>
           )}
         </section>
 
         <section aria-labelledby="act-h" className="rounded-xl border border-border bg-card p-5">
-          <h2 id="act-h" className="mb-4 font-semibold">Public site visits by weekday (90 days)</h2>
+          <h2 id="act-h" className="font-semibold">Activity by weekday</h2>
+          <p className="mb-4 text-xs text-muted-foreground">Public site visits, enrollments and completions in the last 90 days.</p>
           {activity.isLoading ? <ListSkeleton rows={3} label="Loading activity" /> : activity.isError ? <ErrorState error={activity.error} onRetry={() => void activity.refetch()} /> : (
             <ul className="space-y-2">
               {(activity.data ?? []).map((d: { day: string; count: number; percentage: number }) => (
                 <li key={d.day} className="flex items-center gap-3 text-xs">
                   <span className="w-8 text-muted-foreground">{d.day}</span>
-                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted" role="img" aria-label={`${d.day}: ${d.count} visits`}><div className="h-full bg-primary" style={{ width: `${d.percentage}%` }} /></div>
+                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted" role="img" aria-label={`${d.day}: ${d.count}`}><div className="h-full bg-primary" style={{ width: `${d.percentage}%` }} /></div>
                   <span className="w-8 text-right">{d.count}</span>
                 </li>
               ))}

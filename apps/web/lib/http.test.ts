@@ -51,6 +51,48 @@ describe('http interceptors', () => {
     expect(hasSessionMarker()).toBe(false)
   })
 
+  it.each([503, 429])('keeps the session when the refresh fails with %i', async (status) => {
+    applyTokenResponse(tokenResponse())
+    const onEnd = vi.fn()
+    setSessionEndHandler(onEnd)
+    fakeHttp((c) => (c.url === '/auth/refresh' ? { status, data: {} } : { status: 401, data: {} }))
+    await expect(apiClient.get('/courses')).rejects.toMatchObject({ response: { status } })
+    expect(onEnd).not.toHaveBeenCalled()
+    expect(hasSessionMarker()).toBe(true)
+  })
+
+  describe('right after a page load, with a session cookie but no token in memory', () => {
+    beforeEach(() => {
+      document.cookie = 'gx_auth=1; Path=/'
+    })
+
+    it('waits for one shared refresh and never sends a request without a token', async () => {
+      const calls = fakeHttp((c) =>
+        c.url === '/auth/refresh' ? { status: 200, data: tokenResponse({ accessToken: 'restored' }) } : { status: 200, data: {} },
+      )
+      await Promise.all([apiClient.get('/a'), apiClient.get('/b')])
+      expect(calls.map((c) => c.url).sort()).toEqual(['/a', '/auth/refresh', '/b'])
+      for (const c of calls.filter((x) => x.url !== '/auth/refresh')) expect(c.headers.get('Authorization')).toBe('Bearer restored')
+    })
+
+    it('still loads public data when the session has ended', async () => {
+      const onEnd = vi.fn()
+      setSessionEndHandler(onEnd)
+      const calls = fakeHttp((c) => (c.url === '/auth/refresh' ? { status: 401, data: {} } : { status: 200, data: { ok: true } }))
+      await expect(apiClient.get('/public')).resolves.toMatchObject({ data: { ok: true } })
+      expect(calls.at(-1)!.headers.get('Authorization')).toBeFalsy()
+      expect(hasSessionMarker()).toBe(false)
+      expect(onEnd).not.toHaveBeenCalled()
+    })
+
+    it('reports the outage and keeps the session when the API is down', async () => {
+      const calls = fakeHttp(() => ({ status: 503, data: {} }))
+      await expect(apiClient.get('/courses')).rejects.toMatchObject({ response: { status: 503 } })
+      expect(calls.map((c) => c.url)).toEqual(['/auth/refresh'])
+      expect(hasSessionMarker()).toBe(true)
+    })
+  })
+
   it('does not retry a request more than once', async () => {
     applyTokenResponse(tokenResponse())
     const calls = fakeHttp((c) =>

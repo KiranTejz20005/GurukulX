@@ -72,6 +72,24 @@ const config = {
   				ring: 'hsl(var(--sidebar-ring))'
   			}
   		},
+  		textColor: {
+  			primary: {
+  				DEFAULT: 'hsl(var(--primary-text))',
+  				foreground: 'hsl(var(--primary-foreground))'
+  			},
+  			success: {
+  				DEFAULT: 'hsl(var(--success-text))',
+  				foreground: 'hsl(var(--success-foreground))'
+  			},
+  			warning: {
+  				DEFAULT: 'hsl(var(--warning-text))',
+  				foreground: 'hsl(var(--warning-foreground))'
+  			},
+  			destructive: {
+  				DEFAULT: 'hsl(var(--destructive-text))',
+  				foreground: 'hsl(var(--destructive-foreground))'
+  			}
+  		},
   		borderRadius: {
   			card: 'var(--radius-card)',
   			button: 'var(--radius-button)',
