@@ -6,7 +6,7 @@ export default async function globalSetup() {
   const mp = await fetch(`${E2E.mailpitUrl}/api/v1/info`).catch(() => null);
   if (!mp?.ok) {
     throw new Error(
-      `Mailpit is not reachable at ${E2E.mailpitUrl}. Start it: docker run -d --name gurukulx-mailpit-e2e -p 1027:1025 -p 8027:8025 axllent/mailpit (then E2E_SMTP_PORT=1027 E2E_MAILPIT_URL=http://localhost:8027) or docker compose -f docker-compose.dev.yml up -d mailpit.`,
+      `Mailpit is not reachable at ${E2E.mailpitUrl}. Start the services with "npm run infra:up", or set E2E_SMTP_PORT and E2E_MAILPIT_URL.`,
     );
   }
   const s3 = new S3Client({

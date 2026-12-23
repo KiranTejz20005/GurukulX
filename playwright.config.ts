@@ -5,10 +5,10 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * Environment (all optional, defaults suit a local machine that ran `docker compose -f docker-compose.dev.yml up -d`
  * or the CI service containers):
- *   E2E_DATABASE_URL  postgres URL of a DISPOSABLE database (default postgresql://gurukulx:gurukulx@localhost:5433/gurukulx_e2e)
+ *   E2E_DATABASE_URL  postgres URL of a DISPOSABLE database (default postgresql://gurukulx:gurukulx@127.0.0.1:5434/gurukulx_e2e)
  *   E2E_API_PORT      default 3105     E2E_WEB_PORT  default 3100
- *   E2E_SMTP_PORT     default 1026     E2E_MAILPIT_URL default http://localhost:8026 (Mailpit HTTP API)
- *   E2E_S3_ENDPOINT   default http://localhost:9100   E2E_S3_KEY / E2E_S3_SECRET  default minio / minio12345
+ *   E2E_SMTP_PORT     default 1025     E2E_MAILPIT_URL default http://localhost:8025 (Mailpit HTTP API)
+ *   E2E_S3_ENDPOINT   default http://localhost:9000   E2E_S3_KEY / E2E_S3_SECRET  default minioadmin / minioadmin
  *   E2E_S3_BUCKET     default gurukulx-e2e
  *   E2E_SKIP_BUILD=1  reuse existing apps/api/dist and apps/web/.next builds
  *   E2E_REUSE_SERVER=1 reuse servers already listening on the ports
@@ -17,14 +17,14 @@ import { defineConfig, devices } from '@playwright/test';
 const env = (k: string, d: string) => process.env[k] ?? d;
 
 export const E2E = {
-  databaseUrl: env('E2E_DATABASE_URL', 'postgresql://gurukulx:gurukulx@localhost:5433/gurukulx_e2e'),
+  databaseUrl: env('E2E_DATABASE_URL', 'postgresql://gurukulx:gurukulx@127.0.0.1:5434/gurukulx_e2e'),
   apiPort: env('E2E_API_PORT', '3105'),
   webPort: env('E2E_WEB_PORT', '3100'),
-  smtpPort: env('E2E_SMTP_PORT', '1026'),
-  mailpitUrl: env('E2E_MAILPIT_URL', 'http://localhost:8026'),
-  s3Endpoint: env('E2E_S3_ENDPOINT', 'http://localhost:9100'),
-  s3Key: env('E2E_S3_KEY', 'minio'),
-  s3Secret: env('E2E_S3_SECRET', 'minio12345'),
+  smtpPort: env('E2E_SMTP_PORT', '1025'),
+  mailpitUrl: env('E2E_MAILPIT_URL', 'http://localhost:8025'),
+  s3Endpoint: env('E2E_S3_ENDPOINT', 'http://localhost:9000'),
+  s3Key: env('E2E_S3_KEY', 'minioadmin'),
+  s3Secret: env('E2E_S3_SECRET', 'minioadmin'),
   s3Bucket: env('E2E_S3_BUCKET', 'gurukulx-e2e'),
 };
 
@@ -66,6 +66,7 @@ export default defineConfig({
         JWT_SECRET: 'e2e-secret-e2e-secret-e2e-secret-e2e-secret',
         WEB_URL: webUrl,
         CORS_ORIGINS: webUrl,
+        WEBHOOK_ALLOW_PRIVATE: 'true', // the webhook receiver of the tests listens on localhost
         SMTP_HOST: 'localhost',
         SMTP_PORT: E2E.smtpPort,
         SMTP_FROM_EMAIL: 'no-reply@e2e.gurukulx.test',
