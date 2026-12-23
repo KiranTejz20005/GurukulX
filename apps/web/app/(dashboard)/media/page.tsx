@@ -1,18 +1,19 @@
 "use client"
 
 import * as React from "react"
-import { File as FileIcon, FileText, Film, Image as ImageIcon, Trash2, Upload } from "lucide-react"
+import { Image as ImageIcon, Trash2, Upload } from "lucide-react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api, type MediaItem } from "@/lib/api"
 import { errorMessage } from "@/lib/http"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ConfirmDialog, EmptyState, ErrorState, FormError, ListSkeleton, PageHeader, formatBytes, formatDate, useRole } from "@/components/page/kit"
-import { ACCEPT_ATTR, validateMediaFile } from "@/components/page/media-validation"
+import { MediaTypeIcon } from "@/components/builder/MediaTypeIcon"
+import { ACCEPT_ATTR, validateMediaFile, withKnownType } from "@/components/page/media-validation"
 
 const FILTERS = [["all", "All"], ["image", "Images"], ["video", "Videos"], ["document", "Documents"], ["other", "Other"]] as const
 
-interface UploadState { name: string; pct: number; error?: string; done?: boolean }
+interface UploadState { id: number; name: string; pct: number; error?: string; done?: boolean }
 
 export default function MediaPage() {
   const qc = useQueryClient()
@@ -30,13 +31,16 @@ export default function MediaPage() {
   const items = list.data?.items ?? []
   const totalPages = Math.max(1, Math.ceil((list.data?.total ?? 0) / (list.data?.pageSize ?? 24)))
 
+  // Deleting the last file of the last page leaves that page empty.
+  if (list.data && page > totalPages) setPage(totalPages)
+
   const refresh = () => void qc.invalidateQueries({ queryKey: ["media"] })
   const del = useMutation({ mutationFn: (m: MediaItem) => api.media.delete(m.id), onSuccess: () => { setToDelete(null); refresh() } })
 
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
-      for (const file of files) {
-        const patch = (p: Partial<UploadState>) => setUploads((u) => u.map((x) => (x.name === file.name ? { ...x, ...p } : x)))
+      for (const [i, file] of files.entries()) {
+        const patch = (p: Partial<UploadState>) => setUploads((u) => u.map((x) => (x.id === i ? { ...x, ...p } : x)))
         try {
           await api.media.upload(file, (pct) => patch({ pct }))
           patch({ pct: 100, done: true })
@@ -55,11 +59,11 @@ export default function MediaPage() {
     for (const f of Array.from(fileList)) {
       const problem = validateMediaFile(f)
       if (problem) problems.push(problem)
-      else valid.push(f)
+      else valid.push(withKnownType(f))
     }
     setValidation(problems)
     if (valid.length) {
-      setUploads(valid.map((f) => ({ name: f.name, pct: 0 })))
+      setUploads(valid.map((f, id) => ({ id, name: f.name, pct: 0 })))
       upload.mutate(valid)
     }
     if (inputRef.current) inputRef.current.value = ""
@@ -75,7 +79,7 @@ export default function MediaPage() {
         description="Images, videos and documents for your courses."
         actions={isStaff ? (
           <>
-            <input ref={inputRef} id="media-file" type="file" multiple accept={ACCEPT_ATTR} className="sr-only" onChange={(e) => onFiles(e.target.files)} />
+            <input ref={inputRef} id="media-file" type="file" multiple aria-label="Files to upload" accept={ACCEPT_ATTR} className="hidden" onChange={(e) => onFiles(e.target.files)} />
             <Button onClick={() => inputRef.current?.click()} disabled={upload.isPending}><Upload aria-hidden /> {upload.isPending ? "Uploading..." : "Upload files"}</Button>
           </>
         ) : null}
@@ -94,8 +98,8 @@ export default function MediaPage() {
       {uploads.length ? (
         <ul aria-label="Uploads" className="mb-4 space-y-2">
           {uploads.map((u) => (
-            <li key={u.name} className="rounded-lg border border-border bg-card p-3 text-sm">
-              <div className="mb-1 flex justify-between"><span className="truncate">{u.name}</span><span className={u.error ? "text-destructive" : "text-muted-foreground"}>{u.error ?? (u.done ? "Uploaded" : `${u.pct}%`)}</span></div>
+            <li key={u.id} className="rounded-lg border border-border bg-card p-3 text-sm">
+              <div className="mb-1 flex justify-between gap-3"><span className="min-w-0 truncate">{u.name}</span><span className={u.error ? "text-destructive" : "text-muted-foreground"}>{u.error ?? (u.done ? "Uploaded" : `${u.pct}%`)}</span></div>
               <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`Upload progress for ${u.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={u.pct}><div className={`h-full ${u.error ? "bg-destructive" : "bg-primary"}`} style={{ width: `${u.pct}%` }} /></div>
             </li>
           ))}
@@ -104,11 +108,12 @@ export default function MediaPage() {
 
       <div role="group" aria-label="Filter by type" className="mb-4 flex flex-wrap gap-2">
         {FILTERS.map(([id, label]) => (
-          <button key={id} type="button" aria-pressed={filter === id} onClick={() => { setFilter(id); setPage(1) }} className={`rounded-full border px-3 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${filter === id ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}>{label}</button>
+          <button key={id} type="button" aria-pressed={filter === id} onClick={() => { setFilter(id); setPage(1) }} className={`min-h-10 rounded-full border px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${filter === id ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:text-foreground"}`}>{label}</button>
         ))}
       </div>
 
       {list.isLoading ? <ListSkeleton rows={3} label="Loading media" /> : list.isError ? <ErrorState error={list.error} onRetry={() => void list.refetch()} /> : items.length === 0 ? (
+        filter !== "all" ? <EmptyState icon={<ImageIcon className="h-8 w-8" />} title="No files of this kind" description="Choose another filter to see the rest of the library." /> :
         <EmptyState icon={<ImageIcon className="h-8 w-8" />} title="No media yet" description={isStaff ? "Upload images, videos or documents to use in your courses." : "Nothing has been uploaded yet."} />
       ) : (
         <>
@@ -119,11 +124,11 @@ export default function MediaPage() {
                   {m.mimeType.startsWith("image/") && m.downloadUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={m.downloadUrl} alt="" className="h-full w-full object-cover" />
-                  ) : <TypeIcon mime={m.mimeType} />}
+                  ) : <MediaTypeIcon mime={m.mimeType} className="h-10 w-10 text-muted-foreground" />}
                 </button>
                 <div className="flex items-start justify-between gap-2 p-3">
                   <div className="min-w-0"><p className="truncate text-sm font-medium" title={m.filename}>{m.filename}</p><p className="text-xs text-muted-foreground">{formatBytes(m.size)} - {formatDate(m.createdAt)}</p></div>
-                  {isStaff ? <button type="button" aria-label={`Delete ${m.filename}`} onClick={() => setToDelete(m)} className="rounded p-1 text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Trash2 className="h-4 w-4" aria-hidden /></button> : null}
+                  {isStaff ? <button type="button" aria-label={`Delete ${m.filename}`} onClick={() => { del.reset(); setToDelete(m) }} className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Trash2 className="h-4 w-4" aria-hidden /></button> : null}
                 </div>
               </li>
             ))}
@@ -139,18 +144,10 @@ export default function MediaPage() {
       )}
 
       <PreviewDialog media={preview} onClose={() => setPreview(null)} />
-      <ConfirmDialog open={toDelete !== null} onOpenChange={(o) => !o && setToDelete(null)} title={`Delete "${toDelete?.filename ?? ""}"?`} description="The file is removed from storage permanently. Lessons that link to it will break." pending={del.isPending} error={del.error} onConfirm={() => toDelete && del.mutate(toDelete)} />
+      <ConfirmDialog open={toDelete !== null} onOpenChange={(o) => !o && setToDelete(null)} title={`Delete "${toDelete?.filename ?? ""}"?`} description="The file is removed from storage permanently. A file that is attached to a lesson cannot be deleted." pending={del.isPending} error={del.error} onConfirm={() => toDelete && del.mutate(toDelete)} />
       <FormError error={upload.error} />
     </div>
   )
-}
-
-function TypeIcon({ mime }: { mime: string }) {
-  const cls = "h-10 w-10 text-muted-foreground"
-  if (mime.startsWith("video/")) return <Film className={cls} aria-hidden />
-  if (mime.startsWith("image/")) return <ImageIcon className={cls} aria-hidden />
-  if (mime.includes("pdf") || mime.startsWith("text/")) return <FileText className={cls} aria-hidden />
-  return <FileIcon className={cls} aria-hidden />
 }
 
 /** Fetches a fresh signed URL when opened (list URLs expire after ~5 minutes). */

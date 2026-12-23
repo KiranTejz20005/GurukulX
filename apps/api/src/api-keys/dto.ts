@@ -2,23 +2,25 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
-  Matches,
   Max,
   MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
+import { Trim } from '../common/text';
+import { API_SCOPES } from '../auth/scopes';
 
 export class CreateApiKeyDto {
-  @IsString() @MinLength(1) @MaxLength(100) name!: string;
+  @Trim() @IsString() @MinLength(1) @MaxLength(100) name!: string;
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(20)
   @IsString({ each: true })
-  @Matches(/^[a-z0-9:_.-]{1,50}$/, { each: true })
+  @IsIn(API_SCOPES, { each: true })
   scopes?: string[];
   @IsOptional()
   @Type(() => Number)

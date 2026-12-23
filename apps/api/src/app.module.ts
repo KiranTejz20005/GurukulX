@@ -1,5 +1,9 @@
 import { Module } from '@nestjs/common';
-import { AppController } from './app.controller';
+import { HealthController } from './health/health.controller';
+import { JobsModule } from './jobs/jobs.module';
+import { EventsModule } from './events/events.module';
+import { AccountModule } from './account/account.module';
+import { WebhooksModule } from './webhooks/webhooks.module';
 import { CoursesModule } from './courses/courses.module';
 import { ModulesModule } from './modules/modules.module';
 import { LessonsModule } from './lessons/lessons.module';
@@ -31,9 +35,13 @@ import { StorageModule } from './storage/storage.module';
       { ttl: 60_000, limit: process.env.NODE_ENV === 'test' ? 100_000 : 300 },
     ]),
     PrismaModule,
+    JobsModule,
+    EventsModule,
     MailModule,
     StorageModule,
     AuthModule,
+    AccountModule,
+    WebhooksModule,
     NotificationsModule,
     ForumsModule,
     CoursesModule,
@@ -53,7 +61,7 @@ import { StorageModule } from './storage/storage.module';
     EnrollmentsModule,
     PublicModule,
   ],
-  controllers: [AppController],
+  controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

@@ -7,7 +7,6 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-
 enum Role {
   ADMIN
   INSTRUCTOR
@@ -34,6 +33,19 @@ enum LessonType {
   ASSIGNMENT
 }
 
+enum JobStatus {
+  PENDING
+  RUNNING
+  DONE
+  FAILED
+}
+
+enum DeliveryStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
 model User {
   id            String    @id @default(cuid())
   email         String    @unique
@@ -41,6 +53,7 @@ model User {
   emailVerifiedAt DateTime?
   name          String?
   image         String?
+  emailNotifications Boolean   @default(true) // learner emails (grades, certificates, enrollments)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -55,6 +68,11 @@ model User {
   refreshTokens     RefreshToken[]
   passwordResets    PasswordResetToken[]
   progress          Progress[]
+  emailVerifications   EmailVerificationToken[]
+  gradedSubmissions    Submission[]             @relation("SubmissionGrader")
+  programEnrollments   ProgramEnrollment[]
+  notifications        Notification[]
+  notificationReceipts NotificationReceipt[]
 }
 
 model Workspace {
@@ -81,6 +99,7 @@ model Workspace {
   invites               WorkspaceInvite[]
   widgets               Widget[]
   notifications         Notification[]
+  webhooks              Webhook[]
 }
 
 model WorkspaceMember {
@@ -102,6 +121,8 @@ model Course {
   workspaceId     String
   instructorId    String
   title           String
+  /// Public link segment. Set once at creation and never changed by a rename, so shared links keep working.
+  slug            String?
   description     String?
   type            CourseType @default(SELF_PACED)
   validityMonths  Int?      @default(12)
@@ -122,6 +143,7 @@ model Course {
   certificates         Certificate[]
   widgets              WidgetCourse[]
 
+  @@unique([workspaceId, slug])
   @@index([workspaceId, published])
 }
 
@@ -148,6 +170,8 @@ model Module {
   
   course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
   lessons     Lesson[]
+
+  @@index([courseId, order])
 }
 
 model Lesson {
@@ -156,15 +180,21 @@ model Lesson {
   title       String
   type        LessonType
   content     String?    // Rich text or JSON for editor
-  videoUrl    String?    // Cloudflare R2 URL
+  videoUrl    String? // external video URL (file, YouTube or Vimeo)
+  mediaId     String? // workspace media item: the video of a VIDEO lesson, otherwise an attachment
   order       Int
   isPublished Boolean    @default(false)
   isPreview   Boolean    @default(false) // free preview: body visible on the public course page
+  revision    Int        @default(1) // goes up when the content changes, so an editor notices someone else's save
 
   module      Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
   progress    Progress[]
   quiz        Quiz?
   assignment  Assignment?
+  media      Media?      @relation(fields: [mediaId], references: [id], onDelete: SetNull)
+
+  @@index([moduleId, order])
+  @@index([mediaId])
 }
 
 model Progress {
@@ -201,6 +231,8 @@ model QuizAttempt {
 
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   quiz        Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+
+  @@index([quizId, userId, createdAt])
 }
 
 model Assignment {
@@ -219,10 +251,17 @@ model Submission {
   assignmentId String
   content      String
   grade        Int?
+  feedback     String?
+  gradedAt     DateTime?
+  gradedById   String?
   submittedAt  DateTime   @default(now())
 
   user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  assignment   Assignment @relation(fields: [assignmentId], references: [id])
+  gradedBy   User?      @relation("SubmissionGrader", fields: [gradedById], references: [id], onDelete: SetNull)
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@index([assignmentId, submittedAt])
+  @@index([userId, assignmentId])
 }
 
 model Forum {
@@ -262,6 +301,22 @@ model Program {
 
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   courses     ProgramCourse[]
+  enrollments ProgramEnrollment[]
+
+  @@index([workspaceId, published])
+}
+
+model ProgramEnrollment {
+  id         String   @id @default(cuid())
+  programId  String
+  userId     String
+  enrolledAt DateTime @default(now())
+
+  program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, programId])
+  @@index([programId])
 }
 
 model ProgramCourse {
@@ -325,6 +380,7 @@ model Media {
   createdAt   DateTime @default(now())
 
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lessons   Lesson[]
 
   @@index([workspaceId, createdAt])
 }
@@ -487,6 +543,7 @@ model WorkspaceInvite {
   role        Role     @default(STUDENT)
   token       String   @unique // sha256 hash of the emailed token
   status      InviteStatus @default(PENDING)
+  courseIds   String[]     @default([]) // enrolled automatically when the invitation is accepted
   expiresAt   DateTime
   createdAt   DateTime @default(now())
 
@@ -498,10 +555,11 @@ model WorkspaceInvite {
 model Notification {
   id          String   @id @default(cuid())
   workspaceId String
+  userId      String? // recipient; null = shared with the workspace's staff
   type        String   // ENROLLMENT | COURSE_PUBLISHED | COURSE_CREATED | QUIZ_ATTEMPT | SUBMISSION | FORUM_POST | API_KEY | MEMBER_JOINED | AI_COMPLETE | SYSTEM
   title       String
   message     String
-  read        Boolean  @default(false)
+  read        Boolean  @default(false) // legacy workspace-wide flag; per-user state is in NotificationReceipt
   link        String?
   actorName   String?
   actorEmail  String?
@@ -509,15 +567,32 @@ model Notification {
   createdAt   DateTime @default(now())
 
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User?                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  receipts  NotificationReceipt[]
 
   @@index([workspaceId, read, createdAt])
+  @@index([workspaceId, userId, createdAt])
+}
+
+/// One person has read a notification; colleagues keep their own unread state.
+model NotificationReceipt {
+  notificationId String
+  userId         String
+  readAt         DateTime @default(now())
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([notificationId, userId])
+  @@index([userId])
 }
 
 model RefreshToken {
   id          String    @id @default(cuid())
   userId      String
   tokenHash   String    @unique // sha256 of opaque refresh token
-  familyId    String    // rotation family; reuse of a revoked token revokes the family
+  familyId     String // rotation family (= one signed-in session); late reuse of a rotated token revokes it
+  workspaceId  String? // workspace the session is using, kept across refreshes
   expiresAt   DateTime
   revokedAt   DateTime?
   replacedById String?
@@ -541,4 +616,72 @@ model PasswordResetToken {
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  email     String // address being verified; the token is void if the account's email changes
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Durable background work (email, webhooks, event fan-out). Claimed with FOR UPDATE SKIP LOCKED.
+model Job {
+  id          String    @id @default(cuid())
+  type        String
+  payload     Json
+  status      JobStatus @default(PENDING)
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(6)
+  runAt       DateTime  @default(now())
+  lockedAt    DateTime?
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  finishedAt  DateTime?
+
+  @@index([status, runAt])
+}
+
+model Webhook {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  url           String
+  description   String?
+  events        String[]
+  active        Boolean  @default(true)
+  secretVersion Int      @default(1) // the signing secret is derived from this, never stored
+  createdById   String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  workspace  Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deliveries WebhookDelivery[]
+
+  @@index([workspaceId, active])
+}
+
+model WebhookDelivery {
+  id             String         @id @default(cuid())
+  webhookId      String
+  eventId        String
+  eventType      String
+  payload        String // exact JSON body that is signed and sent
+  status         DeliveryStatus @default(PENDING)
+  attempts       Int            @default(0)
+  responseStatus Int?
+  error          String?
+  createdAt      DateTime       @default(now())
+  lastAttemptAt  DateTime?
+  deliveredAt    DateTime?
+
+  webhook Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@index([webhookId, createdAt])
 }

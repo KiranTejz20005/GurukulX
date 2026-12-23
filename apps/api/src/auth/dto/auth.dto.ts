@@ -1,4 +1,5 @@
 import { Transform } from 'class-transformer';
+import { Trim } from '../../common/text';
 import {
   IsEmail,
   IsOptional,
@@ -11,14 +12,14 @@ import {
 const normEmail = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim().toLowerCase() : value;
 export const PASSWORD_RE = /^(?=.*[A-Z])(?=.*[0-9]).{8,128}$/;
-const PASSWORD_MSG =
+export const PASSWORD_MSG =
   'Password must be 8-128 characters with at least one uppercase letter and one number';
 
 export class SignupDto {
   @Transform(normEmail) @IsEmail() email!: string;
-  @IsString() @MinLength(1) @MaxLength(100) name!: string;
+  @Trim() @IsString() @MinLength(1) @MaxLength(100) name!: string;
   @Matches(PASSWORD_RE, { message: PASSWORD_MSG }) password!: string;
-  @IsOptional() @IsString() @MaxLength(100) workspaceName?: string;
+  @Trim() @IsOptional() @IsString() @MaxLength(100) workspaceName?: string;
 }
 
 export class LoginDto {
@@ -49,4 +50,8 @@ export class AcceptInviteDto {
 
 export class SwitchWorkspaceDto {
   @IsString() workspaceId!: string;
+}
+
+export class VerifyEmailDto {
+  @IsString() @MinLength(10) @MaxLength(200) token!: string;
 }

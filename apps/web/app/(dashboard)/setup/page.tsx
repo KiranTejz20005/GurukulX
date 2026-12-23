@@ -4,11 +4,12 @@ import Link from "next/link"
 import { BadgeCheck, BookOpen, Check, FileText, Globe, Palette, UserPlus, Users } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { api } from "@/lib/api"
-import { PageHeader, QueryState, RoleGate } from "@/components/page/kit"
+import { useAuth } from "@/hooks/useAuth"
+import { PageHeader, QueryState, RoleGate, useRole } from "@/components/page/kit"
 
-const STEPS: Record<string, { title: string; desc: string; href: string; icon: typeof BookOpen }> = {
-  profile: { title: "Set up your account", desc: "Your account is created when you sign up.", href: "/settings", icon: UserPlus },
-  org: { title: "Brand your organization", desc: "Add branding or a custom domain for your public academy.", href: "/settings/landingpage/edit", icon: Palette },
+const STEPS: Record<string, { title: string; desc: string; href: string; icon: typeof BookOpen; adminOnly?: boolean }> = {
+  profile: { title: "Add your name", desc: "Other members see it, and it is printed on certificates.", href: "/account", icon: UserPlus },
+  org: { title: "Brand your organization", desc: "Set the name, logo, color and font of your public academy.", href: "/settings/landingpage/edit", icon: Palette, adminOnly: true },
   course: { title: "Create a course", desc: "Draft your first course to start teaching.", href: "/courses", icon: BookOpen },
   lesson: { title: "Add a lesson", desc: "Add content or a video to your course.", href: "/courses", icon: FileText },
   exercise: { title: "Add a quiz", desc: "Add a quiz lesson to check what learners understood.", href: "/courses", icon: BadgeCheck },
@@ -25,7 +26,10 @@ export default function SetupPage() {
 }
 
 function Setup() {
-  const query = useQuery({ queryKey: ["setup-progress"], queryFn: api.workspaces.getSetupProgress })
+  const { workspaceId } = useAuth()
+  const { isAdmin } = useRole()
+  // Same key as the top bar, and always fresh here, so both show the step that was just finished.
+  const query = useQuery({ queryKey: ["setup-progress", workspaceId], queryFn: api.workspaces.getSetupProgress, refetchOnMount: "always" })
   const d = query.data
   const steps: Array<{ id: string; completed: boolean }> = d?.steps ?? []
   return (
@@ -40,12 +44,20 @@ function Setup() {
           {steps.map((s) => {
             const meta = STEPS[s.id]
             if (!meta) return null
+            const locked = meta.adminOnly === true && !isAdmin
+            const row = (
+              <>
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${s.completed ? "bg-success/15 text-foreground" : "bg-muted text-muted-foreground"}`}>{s.completed ? <Check className="h-5 w-5" aria-hidden /> : <meta.icon className="h-5 w-5" aria-hidden />}</span>
+                  <span className="min-w-0 flex-1"><span className="block font-medium">{meta.title}{s.completed ? <span className="sr-only"> (completed)</span> : null}</span><span className="text-sm text-muted-foreground">{meta.desc}{locked ? " Only an admin can do this." : ""}</span></span>
+              </>
+            )
             return (
               <li key={s.id}>
-                <Link href={meta.href} className="flex items-center gap-4 rounded-xl border border-border bg-card p-4 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  <span className={`flex h-9 w-9 items-center justify-center rounded-full ${s.completed ? "bg-green-500/15 text-green-600" : "bg-muted text-muted-foreground"}`}>{s.completed ? <Check className="h-5 w-5" aria-hidden /> : <meta.icon className="h-5 w-5" aria-hidden />}</span>
-                  <span className="flex-1"><span className="block font-medium">{meta.title}{s.completed ? <span className="sr-only"> (completed)</span> : null}</span><span className="text-sm text-muted-foreground">{meta.desc}</span></span>
-                </Link>
+                {locked ? (
+                  <div className="flex items-center gap-4 rounded-xl border border-border bg-card p-4">{row}</div>
+                ) : (
+                  <Link href={meta.href} className="flex items-center gap-4 rounded-xl border border-border bg-card p-4 hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{row}</Link>
+                )}
               </li>
             )
           })}

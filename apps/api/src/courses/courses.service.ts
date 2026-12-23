@@ -8,7 +8,8 @@ import { UpdateCourseDto } from './dto/update-course.dto';
 import { ListCoursesQueryDto } from './dto/list-courses.dto';
 import { isStaff } from '../common/lms/roles';
 import { pageArgs } from '../common/lms/page';
-import { slugMap } from '../common/lms/slug';
+import { byIdOrSlug, courseSlug, newCourseSlug } from '../common/lms/slug';
+import { EventsService } from '../events/events.service';
 import { notifySafe } from '../common/lms/notify';
 
 /** Lesson fields safe to show in outlines (no body, no video, no quiz). */
@@ -26,6 +27,7 @@ export class CoursesService {
   constructor(
     private prisma: PrismaService,
     private notifications: NotificationsService,
+    private events: EventsService,
   ) {}
 
   async create(user: AuthUser, dto: CreateCourseDto) {
@@ -33,7 +35,8 @@ export class CoursesService {
       data: {
         workspaceId: user.workspaceId,
         instructorId: user.id,
-        title: dto.title.trim(),
+        title: dto.title,
+        slug: await newCourseSlug(this.prisma, user.workspaceId, dto.title),
         description: dto.description ?? '',
         type: dto.type,
         thumbnail: dto.thumbnail,
@@ -54,15 +57,9 @@ export class CoursesService {
       actorName: course.instructor.name ?? undefined,
       actorEmail: course.instructor.email,
     });
-    return { ...course, slug: await this.slugFor(user.workspaceId, course.id) };
-  }
-
-  private async slugFor(workspaceId: string, courseId: string) {
-    const all = await this.prisma.course.findMany({
-      where: { workspaceId },
-      select: { id: true, title: true, createdAt: true },
-    });
-    return slugMap(all).get(courseId) ?? courseId;
+    if (course.published)
+      await this.announcePublished(user, course.id, course.title);
+    return { ...course, slug: courseSlug(course) };
   }
 
   async findAll(user: AuthUser, q: ListCoursesQueryDto) {
@@ -74,7 +71,7 @@ export class CoursesService {
     if (q.tagId) where.tags = { some: { tagId: q.tagId } };
 
     const { skip, take } = pageArgs(q, 100);
-    const [rows, total, slugSource] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.course.findMany({
         where,
         skip,
@@ -98,15 +95,10 @@ export class CoursesService {
         },
       }),
       this.prisma.course.count({ where }),
-      this.prisma.course.findMany({
-        where: { workspaceId: user.workspaceId },
-        select: { id: true, title: true, createdAt: true },
-      }),
     ]);
-    const slugs = slugMap(slugSource);
     return {
       total,
-      items: rows.map((c) => ({ ...c, slug: slugs.get(c.id) ?? c.id })),
+      items: rows.map((c) => ({ ...c, slug: courseSlug(c) })),
     };
   }
 
@@ -117,26 +109,10 @@ export class CoursesService {
       workspaceId: user.workspaceId,
       ...(staff ? {} : { published: true }),
     };
-    let course = await this.prisma.course.findFirst({
-      where: { ...base, id: idOrSlug },
+    const course = await this.prisma.course.findFirst({
+      where: { ...base, ...byIdOrSlug(idOrSlug) },
       select: { id: true },
     });
-    if (!course) {
-      const all = await this.prisma.course.findMany({
-        where: base,
-        select: { id: true, title: true, createdAt: true },
-      });
-      // slugs are computed over ALL workspace courses so they never shift when visibility differs
-      const full = staff
-        ? all
-        : await this.prisma.course.findMany({
-            where: { workspaceId: user.workspaceId },
-            select: { id: true, title: true, createdAt: true },
-          });
-      const slugs = slugMap(full);
-      const hit = all.find((c) => slugs.get(c.id) === idOrSlug.toLowerCase());
-      course = hit ? { id: hit.id } : null;
-    }
     if (!course) throw new NotFoundException('Course not found');
     return course.id;
   }
@@ -157,7 +133,13 @@ export class CoursesService {
             lessons: staff
               ? {
                   orderBy: { order: 'asc' },
-                  include: { quiz: true, assignment: true },
+                  include: {
+                    quiz: true,
+                    assignment: true,
+                    media: {
+                      select: { id: true, filename: true, mimeType: true },
+                    },
+                  },
                 }
               : {
                   where: { isPublished: true },
@@ -169,7 +151,7 @@ export class CoursesService {
         _count: { select: { enrollments: true } },
       },
     });
-    return { ...course, slug: await this.slugFor(user.workspaceId, course.id) };
+    return { ...course, slug: courseSlug(course) };
   }
 
   private async ownedOrThrow(user: AuthUser, id: string) {
@@ -184,7 +166,7 @@ export class CoursesService {
     const before = await this.ownedOrThrow(user, id);
     const { count } = await this.prisma.course.updateMany({
       where: { id, workspaceId: user.workspaceId },
-      data: { ...dto, ...(dto.title ? { title: dto.title.trim() } : {}) },
+      data: dto,
     });
     if (!count) throw new NotFoundException('Course not found');
     const updated = await this.findOne(user, id);
@@ -204,8 +186,13 @@ export class CoursesService {
     return this.findOne(user, id);
   }
 
-  private announcePublished(user: AuthUser, id: string, title: string) {
-    return notifySafe(this.notifications, {
+  private async announcePublished(user: AuthUser, id: string, title: string) {
+    await this.events.record(this.prisma, {
+      type: 'course.published',
+      workspaceId: user.workspaceId,
+      courseId: id,
+    });
+    await notifySafe(this.notifications, {
       workspaceId: user.workspaceId,
       type: 'COURSE_PUBLISHED',
       title: 'Course Published',

@@ -11,22 +11,16 @@ import {
 
 describe('analytics helpers (pure)', () => {
   it('trustedCountry only trusts cf-ipcountry behind TRUSTED_PROXY=cloudflare', () => {
-    expect(trustedCountry('IN', { TRUSTED_PROXY: 'cloudflare' } as any)).toBe(
-      'IN',
-    );
-    expect(trustedCountry(' de ', { TRUSTED_PROXY: 'cloudflare' } as any)).toBe(
-      'DE',
-    );
-    expect(trustedCountry('IN', {} as any)).toBe('unknown');
-    expect(trustedCountry('IN', { TRUSTED_PROXY: 'nginx' } as any)).toBe(
+    expect(trustedCountry('IN', { TRUSTED_PROXY: 'cloudflare' })).toBe('IN');
+    expect(trustedCountry(' de ', { TRUSTED_PROXY: 'cloudflare' })).toBe('DE');
+    expect(trustedCountry('IN', {})).toBe('unknown');
+    expect(trustedCountry('IN', { TRUSTED_PROXY: 'nginx' })).toBe('unknown');
+    expect(trustedCountry('<script>', { TRUSTED_PROXY: 'cloudflare' })).toBe(
       'unknown',
     );
-    expect(
-      trustedCountry('<script>', { TRUSTED_PROXY: 'cloudflare' } as any),
-    ).toBe('unknown');
-    expect(
-      trustedCountry(undefined, { TRUSTED_PROXY: 'cloudflare' } as any),
-    ).toBe('unknown');
+    expect(trustedCountry(undefined, { TRUSTED_PROXY: 'cloudflare' })).toBe(
+      'unknown',
+    );
     expect(countryName('IN')).toBe('India');
     expect(countryName('unknown')).toBe('unknown');
   });

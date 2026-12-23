@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
-import { CurrentUser, Public } from './decorators';
+import { CurrentUser, Public, SessionOnly } from './decorators';
 import type { AuthUser } from './auth.types';
 import {
   AcceptInviteDto,
@@ -22,6 +22,7 @@ import {
   ResetPasswordDto,
   SignupDto,
   SwitchWorkspaceDto,
+  VerifyEmailDto,
 } from './dto/auth.dto';
 import type { Request, Response } from 'express';
 import {
@@ -109,6 +110,16 @@ export class AuthController {
     return this.auth.acceptInvite(dto, ua);
   }
 
+  /** The link itself is the credential, so it works on a device where the user is not signed in. */
+  @Public()
+  @Throttle(strict())
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  verifyEmail(@Body() dto: VerifyEmailDto) {
+    return this.auth.verifyEmail(dto.token);
+  }
+
+  @SessionOnly()
   @Post('switch-workspace')
   @HttpCode(HttpStatus.OK)
   switchWorkspace(
@@ -116,7 +127,12 @@ export class AuthController {
     @Body() dto: SwitchWorkspaceDto,
     @Headers('user-agent') ua?: string,
   ) {
-    return this.auth.switchWorkspace(user.id, dto.workspaceId, ua);
+    return this.auth.switchWorkspace(
+      user.id,
+      dto.workspaceId,
+      user.sessionId,
+      ua,
+    );
   }
 
   @Get('me')

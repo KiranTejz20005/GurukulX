@@ -2,11 +2,11 @@ import { describe, it, expect } from 'vitest'
 import { guardRedirect, isProtectedPath, safeNext } from './route-guard'
 
 describe('route guard', () => {
-  it.each(['/', '/dashboard', '/courses', '/courses/abc/builder', '/setup', '/settings/billing', '/stats/analytics', '/onboarding'])(
+  it.each(['/', '/dashboard', '/courses', '/courses/abc/builder', '/setup', '/settings/billing', '/stats/analytics', '/onboarding', '/account', '/grading', '/webhooks', '/certificates/GX-1'])(
     'protects %s',
     (p) => expect(isProtectedPath(p)).toBe(true),
   )
-  it.each(['/login', '/signup', '/forgot-password', '/reset-password', '/accept-invite', '/about', '/acme', '/acme/course/x', '/acme/about'])(
+  it.each(['/login', '/signup', '/forgot-password', '/reset-password', '/accept-invite', '/verify-email', '/verify/GX-1', '/about', '/acme', '/acme/course/x', '/acme/about'])(
     'keeps %s public',
     (p) => expect(isProtectedPath(p)).toBe(false),
   )
@@ -26,6 +26,7 @@ describe('route guard', () => {
     expect(safeNext('//evil.com')).toBe('/dashboard')
     expect(safeNext('https://evil.com')).toBe('/dashboard')
     expect(safeNext('/\\evil.com')).toBe('/dashboard')
+    for (const c of ['\t', '\n', '\r', '\u0000']) expect(safeNext(`/${c}/evil.com`)).toBe('/dashboard')
     expect(safeNext('/login')).toBe('/dashboard')
     expect(safeNext('/courses?x=1')).toBe('/courses?x=1')
     expect(safeNext(null)).toBe('/dashboard')

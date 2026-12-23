@@ -7,8 +7,10 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { Trim } from '../../common/text';
 
 export class CreateModuleDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(200)

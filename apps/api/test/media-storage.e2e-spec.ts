@@ -12,7 +12,7 @@ const up = portOpen(MINIO.host, MINIO.port);
 const d = describeIf(
   up,
   'MinIO storage tests',
-  'Start MinIO on :9100 (user minio / minio12345).',
+  'Run `npm run infra:up`, or set TEST_S3_ENDPOINT / TEST_S3_KEY / TEST_S3_SECRET.',
 );
 
 d('StorageService against real MinIO', () => {

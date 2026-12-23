@@ -7,10 +7,12 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
+import { Trim } from '../../common/text';
 import { PartialType } from '@nestjs/mapped-types';
 import { PageQueryDto } from '../../common/lms/page';
 
 export class CreateTagGroupDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(100)
@@ -28,6 +30,7 @@ export class CreateTagGroupDto {
 export class UpdateTagGroupDto extends PartialType(CreateTagGroupDto) {}
 
 export class CreateTagDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(100)
@@ -52,6 +55,7 @@ export class CreateTagDto {
 
 export class UpdateTagDto {
   @IsOptional()
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(100)

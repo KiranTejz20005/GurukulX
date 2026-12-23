@@ -12,7 +12,8 @@ export interface QuizQuestion {
   id: string;
   text: string;
   options?: string[];
-  correctAnswer?: string;
+  /** an array means the learner must pick every listed option (multi-select) */
+  correctAnswer?: string | string[];
   points?: number;
 }
 
@@ -20,6 +21,15 @@ export interface Quiz {
   id?: string;
   questions: string | QuizQuestion[];
   passingScore: number;
+}
+
+/** A media library file attached to a lesson. `url` is a temporary link and only present for learners. */
+export interface LessonMedia {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size?: number;
+  url?: string | null;
 }
 
 export interface Lesson {
@@ -30,8 +40,12 @@ export interface Lesson {
   content?: string | null;
   videoUrl?: string | null;
   order: number;
+  /** goes up with every content change; send it back when saving */
+  revision?: number;
   isPublished?: boolean;
   isPreview?: boolean;
+  mediaId?: string | null;
+  media?: LessonMedia | null;
   quiz?: Quiz | null;
   assignment?: { id: string; prompt: string; dueDate?: string | null } | null;
   completed?: boolean;
@@ -84,7 +98,20 @@ export interface Program {
   title: string;
   description?: string | null;
   published?: boolean;
-  courses?: Array<{ courseId: string; order?: number; course?: Course }>;
+  /** `enrolled`, `progress` and `completed` always describe the signed-in person. */
+  courses?: Array<{
+    courseId: string;
+    order?: number;
+    course?: Course;
+    enrolled?: boolean;
+    progress?: number;
+    completed?: boolean;
+  }>;
+  enrolled?: boolean;
+  enrolledAt?: string | null;
+  progress?: number;
+  completed?: boolean;
+  learnerCount?: number;
 }
 
 export interface Tag {
@@ -194,8 +221,9 @@ export interface OutlineLessonRow {
   type: string;
   order: number;
   isPreview?: boolean;
-  content?: string;
-  videoUrl?: string;
+  content?: string | null;
+  videoUrl?: string | null;
+  media?: LessonMedia | null;
   completed?: boolean;
 }
 
@@ -220,9 +248,10 @@ export interface PublicCourseDetail {
 
 /** `GET /enrollments/me/:courseId` */
 export interface MyCourseDetail {
-  enrollment?: { progress?: number } | null;
+  enrollment?: { progress?: number; completedAt?: string | null } | null;
   modules?: OutlineModuleRow[];
-  resume?: { nextLesson?: { id: string } | null } | null;
+  /** the first lesson that is not completed yet */
+  resume?: { id: string; title: string; type: string; moduleId: string } | null;
 }
 
 export interface DashStats {
@@ -291,3 +320,165 @@ export interface CoursePerson {
   name?: string | null;
   email?: string;
 }
+
+export interface Account {
+  id: string;
+  email: string;
+  name: string | null;
+  image?: string | null;
+  emailVerified: boolean;
+  emailNotifications: boolean;
+  createdAt: string;
+}
+
+/** One signed-in browser or device. */
+export interface AccountSession {
+  id: string;
+  userAgent: string | null;
+  signedInAt: string;
+  lastActiveAt: string;
+  current: boolean;
+}
+
+export type SubmissionStatus = 'ungraded' | 'graded' | 'all';
+
+/** Row of the staff grading queue. */
+export interface SubmissionRow {
+  id: string;
+  content: string;
+  grade: number | null;
+  feedback: string | null;
+  submittedAt: string;
+  gradedAt: string | null;
+  gradedBy: { id: string; name: string | null } | null;
+  user: { id: string; name: string | null; email: string };
+  late: boolean;
+  assignment: { id: string; prompt: string; dueDate: string | null };
+  lesson: { id: string; title: string };
+  course: { id: string; title: string };
+}
+
+export type CertificateStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | (string & {});
+
+export interface Certificate {
+  id: string;
+  certificateNumber: string;
+  issuedAt: string;
+  expiresAt: string | null;
+  status: CertificateStatus;
+  course: { id: string; title: string };
+}
+
+/** `GET /enrollments/certificates/:idOrNumber`: the owner's own, or any in the workspace for staff. */
+export interface CertificateDetail extends Certificate {
+  user: { id: string; name: string | null };
+  organization: { name: string; branding: Branding | null };
+}
+
+/** Public verification result; never contains an email address. */
+export interface CertificateCheck {
+  valid: boolean;
+  certificateNumber: string;
+  status: CertificateStatus;
+  recipientName: string | null;
+  courseTitle: string;
+  organization: string;
+  issuedAt: string;
+  expiresAt: string | null;
+}
+
+export interface MyEnrollment {
+  id: string;
+  courseId: string;
+  progress: number;
+  enrolledAt: string;
+  completedAt: string | null;
+  course: Course;
+}
+
+export interface BulkEnrollResult {
+  enrolled: number;
+  alreadyEnrolled: number;
+  /** ids or emails that do not belong to this workspace */
+  notMembers: string[];
+}
+
+export interface BulkInviteResult {
+  queued: number;
+  alreadyMembers: string[];
+}
+
+export interface NotificationItem {
+  id: string;
+  workspaceId: string;
+  /** null for notifications shared by the workspace's staff */
+  userId: string | null;
+  type: string;
+  title: string;
+  message: string;
+  read: boolean;
+  link?: string | null;
+  actorName?: string | null;
+  actorEmail?: string | null;
+  metadata?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface NotificationPage extends Page<NotificationItem> {
+  unreadCount: number;
+}
+
+/** Mirrors WEBHOOK_EVENTS in the API. */
+export const WEBHOOK_EVENTS = [
+  { id: 'member.joined', label: 'A member joins the workspace' },
+  { id: 'enrollment.created', label: 'A learner enrolls in a course' },
+  { id: 'course.published', label: 'A course is published' },
+  { id: 'course.completed', label: 'A learner completes a course' },
+  { id: 'submission.created', label: 'An assignment is submitted' },
+  { id: 'submission.graded', label: 'An assignment is graded' },
+] as const;
+export type WebhookEventId = (typeof WEBHOOK_EVENTS)[number]['id'];
+
+export type DeliveryStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
+
+export interface WebhookRecord {
+  id: string;
+  url: string;
+  description: string | null;
+  events: WebhookEventId[];
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastDelivery?: { status: DeliveryStatus; createdAt: string } | null;
+}
+
+/** Creation and secret rotation are the only responses that contain the signing secret. */
+export interface WebhookWithSecret extends WebhookRecord {
+  secret: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  eventId: string;
+  eventType: string;
+  payload: string;
+  status: DeliveryStatus;
+  attempts: number;
+  responseStatus: number | null;
+  error: string | null;
+  createdAt: string;
+  lastAttemptAt: string | null;
+  deliveredAt: string | null;
+}
+
+/** Mirrors SCOPE_RESOURCES in the API: each gives `<id>:read` and `<id>:write`; write includes read. */
+export const API_SCOPE_RESOURCES = [
+  { id: 'courses', label: 'Courses, programs and tags' },
+  { id: 'enrollments', label: 'Enrollments and grading' },
+  { id: 'audience', label: 'Members and invitations' },
+  { id: 'media', label: 'Media library' },
+  { id: 'community', label: 'Community forums' },
+  { id: 'analytics', label: 'Analytics and compliance' },
+  { id: 'widgets', label: 'Widgets' },
+  { id: 'workspace', label: 'Workspace and notifications' },
+] as const;

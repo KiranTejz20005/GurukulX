@@ -35,8 +35,22 @@ describe('Notifications (e2e)', () => {
       .get('/notifications')
       .set('x-workspace-id', a.workspaceId)
       .expect(401);
-    await http().get('/notifications').set(auth(stud)).expect(403);
-    await http().get('/notifications/unread-count').set(auth(stud)).expect(403);
+    // Students have their own notifications but never see the ones shared by staff.
+    await make(a.workspaceId, 1);
+    const own = await http().get('/notifications').set(auth(stud)).expect(200);
+    expect(own.body).toMatchObject({ total: 0, unreadCount: 0 });
+    const [shared] = (
+      await http().get('/notifications').set(auth(a)).expect(200)
+    ).body.items;
+    await http()
+      .patch(`/notifications/${shared.id}/read`)
+      .set(auth(stud))
+      .expect(404);
+    await http()
+      .delete(`/notifications/${shared.id}`)
+      .set(auth(stud))
+      .expect(404);
+    await http().delete('/notifications/clear-all').set(auth(stud)).expect(403);
   });
 
   it('create() keeps its contract (type is a free string, metadata JSON) and never throws', async () => {
@@ -105,10 +119,9 @@ describe('Notifications (e2e)', () => {
       .patch(`/notifications/${first.id}/read`)
       .set(auth(a))
       .expect(200); // idempotent, not a toggle
-    expect(
-      (await prisma.notification.findUniqueOrThrow({ where: { id: first.id } }))
-        .read,
-    ).toBe(true);
+    const seen = (await http().get('/notifications').set(auth(a)).expect(200))
+      .body.items as { id: string; read: boolean }[];
+    expect(seen.filter((n) => n.read).map((n) => n.id)).toEqual([first.id]);
     const unread = await http()
       .get('/notifications?unread=true')
       .set(auth(a))

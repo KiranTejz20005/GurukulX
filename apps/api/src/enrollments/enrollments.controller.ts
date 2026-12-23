@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Param,
@@ -10,9 +11,11 @@ import {
 } from '@nestjs/common';
 import { EnrollmentsService } from './enrollments.service';
 import {
+  BulkEnrollDto,
   CatalogQueryDto,
   CompleteLessonDto,
   GradeSubmissionDto,
+  SubmissionsQueryDto,
   SubmitAssignmentDto,
   SubmitQuizDto,
 } from './dto/enrollments.dto';
@@ -62,6 +65,27 @@ export class EnrollmentsController {
     return this.svc.roster(user, courseId, q);
   }
 
+  @Post('enrollments/courses/:courseId/bulk')
+  @Roles('INSTRUCTOR')
+  @HttpCode(200)
+  enrollMany(
+    @CurrentUser() user: AuthUser,
+    @Param('courseId') courseId: string,
+    @Body() dto: BulkEnrollDto,
+  ) {
+    return this.svc.enrollMany(user, courseId, dto);
+  }
+
+  @Delete('enrollments/courses/:courseId/roster/:userId')
+  @Roles('INSTRUCTOR')
+  unenroll(
+    @CurrentUser() user: AuthUser,
+    @Param('courseId') courseId: string,
+    @Param('userId') userId: string,
+  ) {
+    return this.svc.unenroll(user, courseId, userId);
+  }
+
   @Get('enrollments/lessons/:lessonId')
   lesson(@CurrentUser() user: AuthUser, @Param('lessonId') lessonId: string) {
     return this.svc.lesson(user, lessonId);
@@ -96,6 +120,15 @@ export class EnrollmentsController {
     return this.svc.submitAssignment(user, lessonId, dto.content);
   }
 
+  @Get('enrollments/submissions')
+  @Roles('INSTRUCTOR')
+  allSubmissions(
+    @CurrentUser() user: AuthUser,
+    @Query() q: SubmissionsQueryDto,
+  ) {
+    return this.svc.submissions(user, q);
+  }
+
   @Get('enrollments/assignments/:assignmentId/submissions')
   @Roles('INSTRUCTOR')
   submissions(
@@ -113,7 +146,7 @@ export class EnrollmentsController {
     @Param('id') id: string,
     @Body() dto: GradeSubmissionDto,
   ) {
-    return this.svc.grade(user, id, dto.grade);
+    return this.svc.grade(user, id, dto);
   }
 
   @Get('enrollments/certificates/me')

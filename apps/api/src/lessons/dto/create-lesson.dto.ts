@@ -17,6 +17,7 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import { Trim } from '../../common/text';
 
 export class QuizQuestionDto {
   @IsOptional()
@@ -70,12 +71,14 @@ export class AssignmentDto {
   @MaxLength(10000)
   prompt: string;
 
+  /** omit to keep the current due date, `null` to remove it */
   @IsOptional()
   @IsDateString()
-  dueDate?: string;
+  dueDate?: string | null;
 }
 
 export class CreateLessonDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(200)
@@ -94,6 +97,12 @@ export class CreateLessonDto {
   @IsString()
   @MaxLength(2048)
   videoUrl?: string;
+
+  /** a READY item of the media library: the video of a VIDEO lesson, an attachment otherwise; `null` detaches it */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  mediaId?: string | null;
 
   @IsOptional()
   @IsBoolean()

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import { PageHeader, RoleGate } from "@/components/page/kit"
+import { linkClass } from "@/components/people/ui"
 import { ProgramForm } from "../ProgramForm"
 
 export default function NewProgramPage() {
@@ -17,7 +18,7 @@ export default function NewProgramPage() {
   return (
     <RoleGate roles={["ADMIN", "INSTRUCTOR"]} fallback="notice">
       <div className="mx-auto max-w-2xl">
-        <Link href="/programs" className="mb-4 inline-block text-xs font-medium text-muted-foreground hover:text-foreground">Back to programs</Link>
+        <Link href="/programs" className={`mb-4 inline-block text-sm ${linkClass}`}>Back to programs</Link>
         <PageHeader title="New program" />
         <ProgramForm initial={{ title: "", description: "", published: false, courseIds: [] }} submitLabel="Create program" pending={create.isPending} error={create.error} onSubmit={(v) => create.mutate(v)} />
       </div>

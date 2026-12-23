@@ -49,14 +49,17 @@ export function AcceptInviteForm() {
     <div className="bg-card border border-border shadow-lg rounded-2xl p-8">
       <div className="text-center mb-8">
         <h1 className="text-2xl font-bold text-foreground">Join your workspace</h1>
-        <p className="text-sm text-muted-foreground mt-2">Set your name and password to accept the invitation.</p>
+        <p className="text-sm text-muted-foreground mt-2">New to GurukulX? Choose a name and a password. Already have an account with the invited email? Enter its password.</p>
       </div>
       <form onSubmit={submit} noValidate className="space-y-4">
         <FormAlert message={error} />
-        <Field label="Full name" autoComplete="name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
-        <Field label="Password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} error={errors.password} hint={passwordValid(password) || !password ? undefined : <PasswordRules value={password} />} />
+        <Field label="Full name (new accounts)" autoComplete="name" autoFocus maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+        <Field label="Password" type="password" autoComplete="new-password" maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} error={errors.password} hint={passwordValid(password) || !password ? undefined : <><p>For a new account:</p><PasswordRules value={password} /></>} />
         <SubmitButton loading={loading}>Accept invitation</SubmitButton>
       </form>
+      <div className="mt-6 text-center text-sm text-muted-foreground">
+        <Link href="/forgot-password" className="text-primary hover:underline font-medium">Forgot the password of your account?</Link>
+      </div>
     </div>
   )
 }

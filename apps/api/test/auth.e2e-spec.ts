@@ -1,6 +1,13 @@
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { createTestApp, signupTenant, auth, CapturingMail } from './helpers';
+import {
+  createTestApp,
+  signupTenant,
+  auth,
+  drain,
+  CapturingMail,
+} from './helpers';
+import { REFRESH_GRACE_MS } from '../src/auth/auth.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
 describe('Auth (e2e)', () => {
@@ -84,13 +91,17 @@ describe('Auth (e2e)', () => {
       .expect(401);
   });
 
-  it('refresh rotates tokens and detects reuse', async () => {
+  it('refresh rotates tokens and detects reuse once the short grace period is over', async () => {
     const t = await signupTenant(app, 'refresh');
     const r1 = await http()
       .post('/auth/refresh')
       .send({ refreshToken: t.refreshToken })
       .expect(200);
     expect(r1.body.refreshToken).not.toBe(t.refreshToken);
+    await prisma.refreshToken.updateMany({
+      where: { userId: t.userId, revokedAt: { not: null } },
+      data: { revokedAt: new Date(Date.now() - REFRESH_GRACE_MS - 1000) },
+    });
     await http()
       .post('/auth/refresh')
       .send({ refreshToken: t.refreshToken })
@@ -99,6 +110,22 @@ describe('Auth (e2e)', () => {
       .post('/auth/refresh')
       .send({ refreshToken: r1.body.refreshToken })
       .expect(401); // family revoked
+  });
+
+  it('the grace period never revives a session that was signed out', async () => {
+    const t = await signupTenant(app, 'grace');
+    const r1 = await http()
+      .post('/auth/refresh')
+      .send({ refreshToken: t.refreshToken })
+      .expect(200);
+    await http()
+      .post('/auth/logout')
+      .send({ refreshToken: r1.body.refreshToken })
+      .expect(200);
+    await http()
+      .post('/auth/refresh')
+      .send({ refreshToken: t.refreshToken })
+      .expect(401);
   });
 
   it('logout revokes the refresh token', async () => {
@@ -125,7 +152,19 @@ describe('Auth (e2e)', () => {
       .send({ email: 'ghost@example.com' })
       .expect(200);
     expect(unknown.body).toEqual(res.body);
-    const token = /token=([\w-]+)/.exec(mail.last(t.email)!.text)![1];
+    await drain(app);
+    expect(mail.last('ghost@example.com')).toBeUndefined();
+    // signing up also emails a verification link, so pick the reset mail by content
+    const token = mail.sent
+      .filter((m) => m.to === t.email)
+      .map((m) => /reset-password\?token=([\w-]+)/.exec(m.text)?.[1])
+      .find(Boolean)!;
+    expect(token).toBeTruthy();
+    // the emailed secret is not kept in the job queue
+    const jobs = await prisma.job.findMany({
+      where: { type: 'mail.password_reset' },
+    });
+    expect(JSON.stringify(jobs)).not.toContain(token);
     await http()
       .post('/auth/reset-password')
       .send({ token, newPassword: 'weak' })

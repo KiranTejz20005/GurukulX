@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import { Field, FormError, PageHeader, RoleGate, SubmitButton, inputClass } from "@/components/page/kit"
+import { linkClass } from "@/components/people/ui"
 
 export default function NewForumPage() {
   const router = useRouter()
@@ -19,11 +20,11 @@ export default function NewForumPage() {
   return (
     <RoleGate roles={["ADMIN", "INSTRUCTOR"]} fallback="notice">
       <div className="mx-auto max-w-xl">
-        <Link href="/community" className="mb-4 inline-block text-xs font-medium text-muted-foreground hover:text-foreground">Back to community</Link>
+        <Link href="/community" className={`mb-4 inline-block text-sm ${linkClass}`}>Back to community</Link>
         <PageHeader title="New forum" />
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (title.trim() && !create.isPending) create.mutate() }}>
           <Field label="Title" htmlFor="f-title"><input id="f-title" required maxLength={200} className={inputClass} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
-          <Field label="Description (optional)" htmlFor="f-desc"><textarea id="f-desc" rows={3} className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+          <Field label="Description (optional)" htmlFor="f-desc"><textarea id="f-desc" rows={3} maxLength={2000} className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
           <FormError error={create.error} />
           <SubmitButton pending={create.isPending} pendingLabel="Creating...">Create forum</SubmitButton>
         </form>

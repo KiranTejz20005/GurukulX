@@ -54,7 +54,7 @@ async function seedWorkspace(opts: {
   admin: { id: string };
   instructor: { id: string };
   student: { id: string };
-  courseTitles: [string, string];
+  courses: [{ title: string; slug: string }, { title: string; slug: string }];
   salt: string;
 }) {
   const { slug, name, admin, instructor, student } = opts;
@@ -81,13 +81,14 @@ async function seedWorkspace(opts: {
 
   // Courses
   const courses = [];
-  for (const [i, title] of opts.courseTitles.entries()) {
+  for (const [i, { title, slug: courseSlug }] of opts.courses.entries()) {
     let course = await prisma.course.findFirst({ where: { workspaceId: workspace.id, title } });
     course ??= await prisma.course.create({
       data: {
         workspaceId: workspace.id,
         instructorId: instructor.id,
         title,
+        slug: courseSlug,
         description: `${title}: demo course for ${name}.`,
         type: i === 1 ? CourseType.COMPLIANCE : CourseType.SELF_PACED,
         published: true,
@@ -104,7 +105,10 @@ async function seedWorkspace(opts: {
   // Module + lessons (course 1)
   const main = courses[0];
   let mod = await prisma.module.findFirst({ where: { courseId: main.id, order: 1 } });
-  mod ??= await prisma.module.create({ data: { courseId: main.id, title: 'Module 1: Getting started', order: 1 } });
+  mod ??= await prisma.module.create({ data: { courseId: main.id, title: 'Getting started', order: 1 } });
+  // The course page adds "Module 1:" itself; earlier seeds stored it in the title too.
+  if (mod.title === 'Module 1: Getting started')
+    mod = await prisma.module.update({ where: { id: mod.id }, data: { title: 'Getting started' } });
 
   const lessonDefs: Array<{ order: number; title: string; type: LessonType; content?: string }> = [
     { order: 1, title: 'Welcome', type: 'TEXT', content: '### Welcome\nThis is the first lesson.' },
@@ -117,16 +121,22 @@ async function seedWorkspace(opts: {
     lesson ??= await prisma.lesson.create({ data: { moduleId: mod.id, isPublished: true, ...def } });
     lessons.push(lesson);
   }
+  const quizQuestions = JSON.stringify([
+    { id: 'q1', text: 'Which database backs GurukulX?', options: ['PostgreSQL', 'SQLite'], correctAnswer: 'PostgreSQL', points: 100 },
+  ]);
   await prisma.quiz.upsert({
     where: { lessonId: lessons[1].id },
     update: {},
     create: {
       lessonId: lessons[1].id,
       passingScore: 70,
-      questions: JSON.stringify([
-        { id: 'q1', question: 'Which database backs GurukulX?', options: ['PostgreSQL', 'SQLite'], correctAnswer: 'PostgreSQL', points: 100 },
-      ]),
+      questions: quizQuestions,
     },
+  });
+  // Earlier seeds stored the text under `question`, which the app shows as an empty question.
+  await prisma.quiz.updateMany({
+    where: { lessonId: lessons[1].id, questions: { contains: '"question":"Which database backs GurukulX?"' } },
+    data: { questions: quizQuestions },
   });
   await prisma.assignment.upsert({
     where: { lessonId: lessons[2].id },
@@ -134,7 +144,7 @@ async function seedWorkspace(opts: {
     create: { lessonId: lessons[2].id, prompt: 'Describe what you learned in one paragraph.' },
   });
 
-  // Enrollment + progress + certificate
+  // A course in progress
   await prisma.enrollment.upsert({
     where: { userId_courseId: { userId: student.id, courseId: main.id } },
     update: {},
@@ -145,10 +155,54 @@ async function seedWorkspace(opts: {
     update: {},
     create: { userId: student.id, lessonId: lessons[0].id, completed: true, completedAt: new Date() },
   });
-  await prisma.certificate.upsert({
-    where: { certificateNumber: `CERT-${opts.salt}-001` },
+
+  // A finished course with its certificate. Earlier seeds put the certificate on the unfinished course above.
+  const tourTitle = `Welcome to ${name}`;
+  let tour = await prisma.course.findFirst({ where: { workspaceId: workspace.id, title: tourTitle } });
+  tour ??= await prisma.course.create({
+    data: {
+      workspaceId: workspace.id,
+      instructorId: instructor.id,
+      title: tourTitle,
+      slug: 'welcome-tour',
+      description: 'A one-lesson tour of the academy.',
+      type: CourseType.SELF_PACED,
+      published: true,
+      modules: {
+        create: {
+          title: 'The tour',
+          order: 0,
+          lessons: { create: { title: 'Look around', type: 'TEXT', order: 0, isPublished: true, content: 'Open **My learning** to see your courses.' } },
+        },
+      },
+    },
+  });
+  const tourLesson = await prisma.lesson.findFirst({ where: { module: { courseId: tour.id } } });
+  if (tourLesson) {
+    await prisma.progress.upsert({
+      where: { userId_lessonId: { userId: student.id, lessonId: tourLesson.id } },
+      update: {},
+      create: { userId: student.id, lessonId: tourLesson.id, completed: true, completedAt: new Date() },
+    });
+  }
+  await prisma.enrollment.upsert({
+    where: { userId_courseId: { userId: student.id, courseId: tour.id } },
     update: {},
-    create: { workspaceId: workspace.id, userId: student.id, courseId: main.id, certificateNumber: `CERT-${opts.salt}-001` },
+    create: { userId: student.id, courseId: tour.id, progress: 100, completedAt: new Date() },
+  });
+  const certificateNumber = `CERT-${opts.salt}-001`;
+  await prisma.certificate.upsert({
+    where: { certificateNumber },
+    update: {},
+    create: { workspaceId: workspace.id, userId: student.id, courseId: tour.id, certificateNumber },
+  });
+  await prisma.certificate.updateMany({
+    where: {
+      certificateNumber,
+      courseId: main.id,
+      course: { enrollments: { some: { userId: student.id, progress: { lt: 100 } } } },
+    },
+    data: { courseId: tour.id },
   });
   await prisma.courseCompletionRecord.upsert({
     where: { courseId_userId_cycleNumber: { courseId: courses[1].id, userId: student.id, cycleNumber: 1 } },
@@ -240,11 +294,17 @@ async function main() {
 
   const a = await seedWorkspace({
     slug: 'gurukulx', name: 'GurukulX Academy', admin, instructor, student, salt: 'GKX',
-    courseTitles: ['Fullstack Foundations', 'Security & Compliance 2026'],
+    courses: [
+      { title: 'Fullstack Foundations', slug: 'fullstack-foundations' },
+      { title: 'Security & Compliance 2026', slug: 'security-compliance-2026' },
+    ],
   });
   const b = await seedWorkspace({
     slug: 'globex', name: 'Globex Learning', admin: admin2, instructor: instructor2, student: student2, salt: 'GLX',
-    courseTitles: ['Globex Onboarding', 'Globex Safety Training'],
+    courses: [
+      { title: 'Globex Onboarding', slug: 'globex-onboarding' },
+      { title: 'Globex Safety Training', slug: 'globex-safety-training' },
+    ],
   });
   // One user in both tenants (exercises workspace switching): student@gurukulx.dev is a STUDENT of Globex too.
   await upsertMember(student.id, b.id, 'STUDENT');

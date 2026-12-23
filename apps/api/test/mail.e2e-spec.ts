@@ -14,7 +14,7 @@ const up = portOpen(MAILPIT_SMTP.host, MAILPIT_SMTP.port);
 const d = describeIf(
   up,
   'Mailpit SMTP tests',
-  'Start it: docker run -d --name gurukulx-mailpit -p 1026:1025 -p 8026:8025 axllent/mailpit',
+  'Run `npm run infra:up`, or set TEST_SMTP_PORT / TEST_MAILPIT_URL.',
 );
 
 describe('mail templates', () => {

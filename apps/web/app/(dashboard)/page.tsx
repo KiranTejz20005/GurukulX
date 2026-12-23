@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import { Award, BookOpen, Compass, GraduationCap, ShieldCheck, Users } from "lucide-react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api"
-import { FormError, SubmitButton, inputClass, useRole } from "@/components/page/kit"
+import { FormError, ListSkeleton, SubmitButton, inputClass, useRole } from "@/components/page/kit"
 
 const TEMPLATES = [
   { id: "product-101", title: "Product 101", description: "Teach customers the basics of your product.", icon: GraduationCap, type: "SELF_PACED", modules: ["Getting started", "Core features", "Next steps"] },
@@ -24,6 +24,8 @@ export default function DashboardHome() {
   const [title, setTitle] = React.useState("")
   const [description, setDescription] = React.useState("")
 
+  const [started, setStarted] = React.useState<{ id: string; modules: number } | null>(null)
+
   React.useEffect(() => {
     if (role === "STUDENT") router.replace("/learn")
   }, [role, router])
@@ -31,14 +33,23 @@ export default function DashboardHome() {
   const create = useMutation({
     mutationFn: async () => {
       const t = TEMPLATES.find((x) => x.id === templateId) ?? TEMPLATES[TEMPLATES.length - 1]!
-      const course = await api.courses.create({ title: title.trim(), description: description.trim() || undefined, type: t.type })
-      for (const m of t.modules) await api.modules.create(course.id, { title: m })
-      return course
+      const details = { title: title.trim(), description: description.trim() }
+      let id = started?.id
+      if (id) await api.courses.update(id, details)
+      else id = (await api.courses.create({ title: details.title, description: details.description || undefined, type: t.type })).id
+      // Remembered so that trying again after a failure continues with this course instead of making a second one.
+      let done = started?.modules ?? 0
+      setStarted({ id, modules: done })
+      for (const m of t.modules.slice(done)) {
+        await api.modules.create(id, { title: m })
+        setStarted({ id, modules: ++done })
+      }
+      return { id }
     },
     onSuccess: (c) => { void qc.invalidateQueries({ queryKey: ["courses"] }); router.push(`/courses/${c.id}/builder`) },
   })
 
-  if (!isStaff) return null
+  if (!isStaff) return <ListSkeleton />
 
   return (
     <div className="mx-auto max-w-4xl space-y-8 py-4">
@@ -47,7 +58,7 @@ export default function DashboardHome() {
         <p className="mt-2 text-muted-foreground">Pick a starting outline, name your course, and continue in the builder.</p>
       </div>
       <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); if (title.trim() && !create.isPending) create.mutate() }}>
-        <fieldset>
+        <fieldset disabled={started !== null}>
           <legend className="mb-3 text-sm font-semibold">Starting outline</legend>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {TEMPLATES.map((t) => (

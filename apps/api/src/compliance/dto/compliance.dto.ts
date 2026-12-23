@@ -9,7 +9,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
-import { PageQueryDto } from '../../common/admin-pagination';
+import { PageQueryDto } from '../../common/lms/page';
 
 export const STATUSES = [
   'compliant',

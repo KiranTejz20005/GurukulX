@@ -4,74 +4,66 @@ import * as React from "react"
 import Link from "next/link"
 import { Eye, EyeOff, Globe } from "lucide-react"
 import { api, type Course } from "@/lib/api"
-import { FormError } from "@/components/page/kit"
-import { useCourseMutation, sortedLessons } from "./hooks"
+import { cn } from "@/lib/utils"
+import { FormError, SubmitButton } from "@/components/page/kit"
+import { sortedLessons, useCourseMutation } from "./hooks"
+import { lessonGap } from "./lesson-draft"
+import { PublishCourse } from "./PublishCourse"
 
 interface Props {
   course: Course
   activeModuleId: string | null
   activeLessonId: string | null
   canEdit?: boolean
+  /** the open lesson has edits that are not saved yet */
+  dirty?: boolean
+  className?: string
 }
 
 /** Inspector: publish state for the course and the selected lesson. */
-export function RightPanel({ course, activeModuleId, activeLessonId, canEdit = true }: Props) {
+export function RightPanel({ course, activeModuleId, activeLessonId, canEdit = true, dirty = false, className }: Props) {
   const mod = course.modules?.find((m) => m.id === activeModuleId)
   const lesson = sortedLessons(mod?.lessons).find((l) => l.id === activeLessonId)
 
-  const publishCourse = useCourseMutation(course.id, (published: boolean) => api.courses.setPublished(course.id, published))
-  const publishLesson = useCourseMutation(course.id, (isPublished: boolean) =>
-    api.lessons.update(mod!.id, lesson!.id, { isPublished }),
-  )
-
-  const lessonCount = (course.modules ?? []).reduce((n, m) => n + (m.lessons?.length ?? 0), 0)
-
   return (
-    <aside aria-label="Publishing" className="hidden w-72 shrink-0 space-y-5 overflow-y-auto border-l border-border bg-card p-4 xl:block">
+    <aside aria-label="Publishing" className={cn("space-y-5 overflow-y-auto bg-card p-4", className)}>
       <section className="space-y-3 rounded-xl border border-border bg-background p-4">
         <div className="flex items-center gap-3">
-          <div className={`rounded-lg p-2 ${course.published ? "bg-green-500/10 text-green-500" : "bg-amber-500/10 text-amber-500"}`}>
+          <div className={`rounded-lg p-2 ${course.published ? "bg-success/10 text-success" : "bg-warning/10 text-warning"}`}>
             {course.published ? <Globe className="h-5 w-5" aria-hidden /> : <EyeOff className="h-5 w-5" aria-hidden />}
           </div>
-          <div>
+          <div role="status">
             <p className="text-sm font-semibold">{course.published ? "Course published" : "Course is a draft"}</p>
             <p className="text-xs text-muted-foreground">{course.published ? "Visible to learners" : "Only staff can see it"}</p>
           </div>
         </div>
-        <p className="text-xs text-muted-foreground">{course.modules?.length ?? 0} modules, {lessonCount} lessons</p>
-        {canEdit ? (
-          <button
-            type="button"
-            disabled={publishCourse.isPending}
-            aria-busy={publishCourse.isPending}
-            onClick={() => publishCourse.mutate(!course.published)}
-            className="w-full rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-          >
-            {course.published ? "Unpublish course" : "Publish course"}
-          </button>
-        ) : null}
-        <FormError error={publishCourse.error} />
-        <Link href={`/courses/${course.id}/settings`} className="block text-xs text-primary hover:underline">Course settings and share link</Link>
+        {canEdit ? <PublishCourse course={course} publishLabel="Publish course" unpublishLabel="Unpublish course" className="w-full" /> : null}
+        <Link href={`/courses/${course.id}/settings`} className="inline-flex min-h-10 items-center rounded text-sm font-medium underline underline-offset-4 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Course settings</Link>
       </section>
 
       {lesson && mod ? (
-        <section className="space-y-3 rounded-xl border border-border bg-background p-4">
-          <h2 className="text-sm font-semibold">Lesson visibility</h2>
-          <p className="truncate text-xs text-muted-foreground">{lesson.title}</p>
-          {canEdit ? (
-            <button
-              type="button"
-              disabled={publishLesson.isPending}
-              aria-pressed={lesson.isPublished !== false}
-              onClick={() => publishLesson.mutate(lesson.isPublished === false)}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-            >
-              {lesson.isPublished === false ? <><Eye className="h-3.5 w-3.5" aria-hidden /> Publish lesson</> : <><EyeOff className="h-3.5 w-3.5" aria-hidden /> Unpublish lesson</>}
-            </button>
-          ) : null}
-          <FormError error={publishLesson.error} />
-        </section>
+        <LessonVisibility key={lesson.id} courseId={course.id} moduleId={mod.id} lessonId={lesson.id} title={lesson.title} published={lesson.isPublished !== false} gap={lessonGap(lesson)} canEdit={canEdit} dirty={dirty} />
       ) : null}
     </aside>
+  )
+}
+
+function LessonVisibility({ courseId, moduleId, lessonId, title, published, gap, canEdit, dirty }: { courseId: string; moduleId: string; lessonId: string; title: string; published: boolean; gap: string | null; canEdit: boolean; dirty: boolean }) {
+  const publish = useCourseMutation(courseId, (isPublished: boolean) => api.lessons.update(moduleId, lessonId, { isPublished }))
+  return (
+    <section aria-labelledby="lesson-visibility" className="space-y-3 rounded-xl border border-border bg-background p-4">
+      <h2 id="lesson-visibility" className="text-sm font-semibold">Lesson visibility</h2>
+      <p className="break-words text-sm">{title}</p>
+      <p role="status" className="text-sm text-muted-foreground">{published ? "Published: learners see it once the course is published." : "Draft: only staff can see it."}</p>
+      {gap ? <p className="text-sm text-muted-foreground">{gap}</p> : null}
+      {dirty ? <p className="text-sm text-muted-foreground">Learners see the last saved version. Save the lesson to include your edits.</p> : null}
+      {canEdit ? (
+        <SubmitButton type="button" variant="outline" className="w-full" pending={publish.isPending} onClick={() => publish.mutate(!published)}>
+          {publish.isPending ? null : published ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+          {published ? "Unpublish lesson" : "Publish lesson"}
+        </SubmitButton>
+      ) : null}
+      <FormError error={publish.error} />
+    </section>
   )
 }

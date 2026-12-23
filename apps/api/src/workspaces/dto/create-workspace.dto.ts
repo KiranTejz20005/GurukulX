@@ -7,8 +7,10 @@ import {
   MaxLength,
   MinLength,
   ValidateNested,
+  IsNotIn,
   IsUrl,
 } from 'class-validator';
+import { RESERVED_SLUGS } from '../workspace-slug';
 
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
 export const DOMAIN_RE =
@@ -47,6 +49,7 @@ export class CreateWorkspaceDto {
   @Matches(SLUG_RE, {
     message: 'slug must be 3-40 chars: lowercase letters, digits, hyphens',
   })
+  @IsNotIn([...RESERVED_SLUGS], { message: 'That slug is reserved' })
   slug?: string;
 }
 
@@ -62,6 +65,7 @@ export class UpdateWorkspaceDto {
   @Matches(SLUG_RE, {
     message: 'slug must be 3-40 chars: lowercase letters, digits, hyphens',
   })
+  @IsNotIn([...RESERVED_SLUGS], { message: 'That slug is reserved' })
   slug?: string;
   /** `null` clears the custom domain. */
   @IsOptional()

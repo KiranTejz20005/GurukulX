@@ -1,6 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsBoolean, IsOptional } from 'class-validator';
-import { PageQueryDto } from '../../common/admin-pagination';
+import { PageQueryDto } from '../../common/lms/page';
 
 export class NotificationsQueryDto extends PageQueryDto {
   @IsOptional()

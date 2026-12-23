@@ -6,8 +6,9 @@ import { useQueryClient } from "@tanstack/react-query"
 import { DragDropContext, Draggable, Droppable, type DropResult } from "@hello-pangea/dnd"
 import { ArrowDown, ArrowUp, ChevronDown, FileText, GripVertical, Home, Loader2, Plus, Trash2 } from "lucide-react"
 import { api, type Course, type Module } from "@/lib/api"
+import { cn } from "@/lib/utils"
 import { ConfirmDialog, FormError } from "@/components/page/kit"
-import { courseKey, move, sortedLessons, sortedModules, useCourseMutation } from "./hooks"
+import { move, sortedLessons, sortedModules, updateCachedCourse, useCourseMutation } from "./hooks"
 
 interface Props {
   course: Course
@@ -15,16 +16,20 @@ interface Props {
   activeLessonId: string | null
   onSelect: (moduleId: string | null, lessonId: string | null) => void
   canEdit?: boolean
+  /** the open module or lesson has edits that are not saved yet */
+  dirty?: boolean
+  className?: string
 }
 
 type PendingDelete = { kind: "module"; module: Module } | { kind: "lesson"; module: Module; lessonId: string; title: string }
 
-export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, canEdit = true }: Props) {
+export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, canEdit = true, dirty = false, className }: Props) {
   const qc = useQueryClient()
   const modules = sortedModules(course)
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({})
   const [newTitle, setNewTitle] = React.useState("")
   const [pendingDelete, setPendingDelete] = React.useState<PendingDelete | null>(null)
+  const [moved, setMoved] = React.useState("")
 
   const isOpen = (id: string) => expanded[id] ?? id === activeModuleId
   const toggle = (id: string) => setExpanded((e) => ({ ...e, [id]: !isOpen(id) }))
@@ -63,61 +68,67 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
         : api.lessons.delete(target.module.id, target.lessonId),
     {
       onSuccess: (_r, target) => {
-        if (target.kind === "module" && activeModuleId === target.module.id) onSelect(null, null)
-        if (target.kind === "lesson" && activeLessonId === target.lessonId) onSelect(target.module.id, null)
+        // Taking it out of the cache also closes its editor, so nothing can be typed into something that is gone.
+        updateCachedCourse(qc, course.id, (c) => ({
+          ...c,
+          modules:
+            target.kind === "module"
+              ? c.modules?.filter((m) => m.id !== target.module.id)
+              : c.modules?.map((m) => (m.id === target.module.id ? { ...m, lessons: m.lessons?.filter((l) => l.id !== target.lessonId) } : m)),
+        }))
         setPendingDelete(null)
       },
     },
   )
 
+  const askDelete = (target: PendingDelete) => {
+    del.reset()
+    setPendingDelete(target)
+  }
+
+  const announceMove = (title: string, to: number, total: number) => setMoved(`${title} moved to position ${to + 1} of ${total}.`)
+
   /** Optimistically show the new module order before the server confirms. */
   const applyModuleOrder = (ids: string[]) => {
-    qc.setQueryData<Course>(courseKey(course.id), (c) =>
-      c ? { ...c, modules: ids.map((id, i) => ({ ...(modules.find((m) => m.id === id) as Module), order: i })) } : c,
-    )
+    updateCachedCourse(qc, course.id, (c) => ({ ...c, modules: c.modules?.map((m) => ({ ...m, order: ids.indexOf(m.id) })) }))
     reorderModules.mutate(ids)
   }
 
   const moveModule = (index: number, to: number) => {
     const current = modules.map((m) => m.id)
     const ids = move(current, index, to)
-    if (ids !== current) applyModuleOrder(ids)
+    if (ids === current) return
+    applyModuleOrder(ids)
+    announceMove(modules[index]!.title, to, ids.length)
   }
 
   const moveLesson = (mod: Module, index: number, to: number) => {
-    const current = sortedLessons(mod.lessons).map((l) => l.id)
+    const lessons = sortedLessons(mod.lessons)
+    const current = lessons.map((l) => l.id)
     const lessonIds = move(current, index, to)
     if (lessonIds === current) return
-    qc.setQueryData<Course>(courseKey(course.id), (c) =>
-      c
-        ? {
-            ...c,
-            modules: c.modules?.map((m) =>
-              m.id === mod.id ? { ...m, lessons: lessonIds.map((id, i) => ({ ...(m.lessons?.find((l) => l.id === id) as NonNullable<Module["lessons"]>[number]), order: i })) } : m,
-            ),
-          }
-        : c,
-    )
+    updateCachedCourse(qc, course.id, (c) => ({
+      ...c,
+      modules: c.modules?.map((m) => (m.id === mod.id ? { ...m, lessons: m.lessons?.map((l) => ({ ...l, order: lessonIds.indexOf(l.id) })) } : m)),
+    }))
+    announceMove(lessons[index]!.title, to, lessons.length)
     reorderLessons.mutate({ moduleId: mod.id, lessonIds })
   }
 
   const onDragEnd = (r: DropResult) => {
     const { destination, source, type } = r
-    if (!destination || destination.index === source.index && destination.droppableId === source.droppableId) return
-    if (type === "module") {
-      applyModuleOrder(move(modules.map((m) => m.id), source.index, destination.index))
-    } else if (source.droppableId === destination.droppableId) {
-      const mod = modules.find((m) => `lessons-${m.id}` === source.droppableId)
-      if (mod) moveLesson(mod, source.index, destination.index)
-    }
+    if (!destination || destination.index === source.index) return
+    if (type === "module") return moveModule(source.index, destination.index)
+    const mod = modules.find((m) => `lessons-${m.id}` === source.droppableId)
+    if (mod) moveLesson(mod, source.index, destination.index)
   }
 
-  const reorderError = reorderModules.error ?? reorderLessons.error ?? addLesson.error ?? del.error
+  const listError = reorderModules.error ?? reorderLessons.error ?? addLesson.error
 
   return (
-    <aside aria-label="Course curriculum" className="flex h-full w-72 shrink-0 flex-col border-r border-border bg-card">
-      <div className="flex h-14 shrink-0 items-center border-b border-border px-4">
-        <Link href="/courses" className="flex items-center gap-2 rounded text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <aside aria-label="Course curriculum" className={cn("flex-col bg-card", className ?? "flex")}>
+      <div className="hidden h-14 shrink-0 items-center border-b border-border px-4 lg:flex">
+        <Link href="/courses" className="flex min-h-10 items-center gap-2 rounded text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <Home className="h-4 w-4" aria-hidden /> Exit builder
         </Link>
       </div>
@@ -125,8 +136,9 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
         <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Modules ({modules.length})</h2>
       </div>
 
-      <div className="flex-1 space-y-2 overflow-y-auto px-3 pb-3">
-        {reorderError ? <FormError error={reorderError} /> : null}
+      <p role="status" className="sr-only">{moved}</p>
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-3">
+        <FormError error={listError} />
         {modules.length === 0 ? (
           <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
             No modules yet. Add your first module below.
@@ -151,14 +163,14 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
                         >
                           <div className={`flex items-center gap-1 px-1.5 py-1.5 ${active ? "bg-primary/10" : ""}`}>
                             {canEdit ? (
-                              <span {...p.dragHandleProps} aria-label={`Drag to reorder module ${mod.title}`} className="cursor-grab rounded p-1 text-muted-foreground">
+                              <span {...p.dragHandleProps} aria-label={`Drag to reorder module ${mod.title}`} className={handleClass}>
                                 <GripVertical className="h-3.5 w-3.5" aria-hidden />
                               </span>
                             ) : null}
                             <button
                               type="button"
                               aria-current={active ? "true" : undefined}
-                              className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="min-h-10 min-w-0 flex-1 truncate rounded px-1 text-left text-sm font-medium lg:min-h-7 lg:text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                               onClick={() => {
                                 onSelect(mod.id, null)
                                 setExpanded((e) => ({ ...e, [mod.id]: true }))
@@ -174,7 +186,7 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
                                 <IconBtn label={`Move module ${mod.title} down`} disabled={index === modules.length - 1} onClick={() => moveModule(index, index + 1)}>
                                   <ArrowDown className="h-3.5 w-3.5" aria-hidden />
                                 </IconBtn>
-                                <IconBtn label={`Delete module ${mod.title}`} onClick={() => setPendingDelete({ kind: "module", module: mod })}>
+                                <IconBtn label={`Delete module ${mod.title}`} onClick={() => askDelete({ kind: "module", module: mod })}>
                                   <Trash2 className="h-3.5 w-3.5" aria-hidden />
                                 </IconBtn>
                               </>
@@ -187,7 +199,8 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
                           {open ? (
                             <div className="space-y-1 border-t border-border bg-muted/15 p-2">
                               {lessons.length === 0 ? <p className="py-1 pl-4 text-xs italic text-muted-foreground">No lessons yet.</p> : null}
-                              <Droppable droppableId={`lessons-${mod.id}`} type="lesson" isDropDisabled={!canEdit}>
+                              {/* its own type: a lesson can only be sorted inside its module */}
+                              <Droppable droppableId={`lessons-${mod.id}`} type={`lesson-${mod.id}`} isDropDisabled={!canEdit}>
                                 {(lp) => (
                                   <ul ref={lp.innerRef} {...lp.droppableProps} className="space-y-1">
                                     {lessons.map((lesson, li) => (
@@ -197,18 +210,23 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
                                             ref={dp.innerRef}
                                             {...dp.draggableProps}
                                             style={dp.draggableProps.style as React.CSSProperties}
-                                            {...dp.dragHandleProps}
-                                            className={`group flex items-center gap-1 rounded-lg pl-3 pr-1 text-xs ${activeLessonId === lesson.id ? "bg-primary/15 font-medium text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}
+                                            className={`flex items-center gap-1 rounded-lg px-1 text-sm lg:text-xs ${activeLessonId === lesson.id ? "bg-primary/15 font-medium text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}
                                           >
+                                            {canEdit ? (
+                                              <span {...dp.dragHandleProps} aria-label={`Drag to reorder lesson ${lesson.title}`} className={handleClass}>
+                                                <GripVertical className="h-3.5 w-3.5" aria-hidden />
+                                              </span>
+                                            ) : null}
                                             <button
                                               type="button"
                                               aria-current={activeLessonId === lesson.id ? "true" : undefined}
                                               onClick={() => onSelect(mod.id, lesson.id)}
-                                              className="flex min-w-0 flex-1 items-center gap-2 rounded py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                              className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded text-left lg:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                             >
                                               <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />
                                               <span className="truncate">{lesson.title}</span>
-                                              {lesson.isPublished === false ? <span className="rounded bg-muted px-1 text-[10px]">draft</span> : null}
+                                              {dirty && activeLessonId === lesson.id ? <span role="img" aria-label="Unsaved changes" className="h-2 w-2 shrink-0 rounded-full bg-warning" /> : null}
+                                              {lesson.isPublished === false ? <span className="rounded bg-muted px-1 text-xs text-foreground">draft</span> : null}
                                             </button>
                                             {canEdit ? (
                                               <>
@@ -218,7 +236,7 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
                                                 <IconBtn label={`Move lesson ${lesson.title} down`} disabled={li === lessons.length - 1} onClick={() => moveLesson(mod, li, li + 1)}>
                                                   <ArrowDown className="h-3 w-3" aria-hidden />
                                                 </IconBtn>
-                                                <IconBtn label={`Delete lesson ${lesson.title}`} onClick={() => setPendingDelete({ kind: "lesson", module: mod, lessonId: lesson.id, title: lesson.title })}>
+                                                <IconBtn label={`Delete lesson ${lesson.title}`} onClick={() => askDelete({ kind: "lesson", module: mod, lessonId: lesson.id, title: lesson.title })}>
                                                   <Trash2 className="h-3 w-3" aria-hidden />
                                                 </IconBtn>
                                               </>
@@ -236,7 +254,7 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
                                   type="button"
                                   disabled={addLesson.isPending}
                                   onClick={() => addLesson.mutate(mod.id)}
-                                  className="flex w-full items-center gap-2 rounded-lg py-1.5 pl-3 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                                  className="flex w-full items-center gap-2 min-h-10 rounded-lg pl-3 text-sm font-medium hover:bg-accent lg:min-h-8 lg:text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                                 >
                                   <Plus className="h-3.5 w-3.5" aria-hidden /> Add lesson
                                   <span className="sr-only"> to {mod.title}</span>
@@ -271,13 +289,13 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder="New module title"
               maxLength={200}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm lg:text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <FormError error={addModule.error} />
             <button
               type="submit"
               disabled={addModule.isPending || !newTitle.trim()}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              className="flex w-full items-center justify-center min-h-10 gap-2 rounded-lg bg-primary px-3 text-sm font-medium lg:text-xs text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             >
               {addModule.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Plus className="h-3.5 w-3.5" aria-hidden />}
               Add module
@@ -299,6 +317,8 @@ export function LeftPanel({ course, activeModuleId, activeLessonId, onSelect, ca
   )
 }
 
+const handleClass = "flex h-10 w-7 shrink-0 cursor-grab items-center justify-center rounded text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-7 lg:w-5"
+
 function IconBtn({ label, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return (
     <button
@@ -306,7 +326,7 @@ function IconBtn({ label, children, ...props }: React.ButtonHTMLAttributes<HTMLB
       aria-label={label}
       title={label}
       {...props}
-      className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+      className="flex h-10 w-9 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent lg:h-7 lg:w-6 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
     >
       {children}
     </button>

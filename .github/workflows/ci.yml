@@ -72,17 +72,28 @@ jobs:
         ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U gurukulx" --health-interval 5s --health-timeout 5s --health-retries 10
+      mailpit:
+        image: axllent/mailpit:latest
+        ports: ['1025:1025', '8025:8025']
     env:
       DATABASE_URL: postgresql://gurukulx:gurukulx@localhost:5432/gurukulx
+      REQUIRE_INTEGRATION: '1' # a missing service fails the job instead of skipping its tests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+      - name: Start MinIO (S3)
+        run: >
+          docker run -d --name minio -p 9000:9000
+          -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin
+          cgr.dev/chainguard/minio:latest server /data
       - run: npm ci
       - run: npx prisma generate --schema packages/database/prisma/schema.prisma
       - run: npm run db:migrate:deploy
+      - name: Wait for MinIO
+        run: timeout 60 sh -c 'until curl -sf http://localhost:9000/minio/health/ready; do sleep 1; done'
       - run: npm run test -w api
       - run: npm run test:e2e -w api
 
@@ -222,11 +233,13 @@ jobs:
       - name: Start MinIO (S3)
         run: >
           docker run -d --name minio -p 9000:9000
-          -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=minio12345
+          -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin
           cgr.dev/chainguard/minio:latest server /data
       - run: npm ci
       - run: npx prisma generate --schema packages/database/prisma/schema.prisma
       - run: npx playwright install --with-deps chromium
+      - name: Wait for MinIO
+        run: timeout 60 sh -c 'until curl -sf http://localhost:9000/minio/health/ready; do sleep 1; done'
       - run: npm run e2e
       - uses: actions/upload-artifact@v4
         if: always()

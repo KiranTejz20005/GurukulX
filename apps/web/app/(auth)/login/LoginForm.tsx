@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useAuth } from "@/providers/AuthProvider"
 import { errorMessage } from "@/lib/http"
-import { safeNext } from "@/lib/route-guard"
+import { internalPath } from "@/components/layout/internal-link"
 import { Field, FormAlert, SubmitButton } from "../_components/fields"
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -13,13 +13,13 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export function LoginForm() {
   const router = useRouter()
   const params = useSearchParams()
-  const { login, status } = useAuth()
-  const next = safeNext(params.get("next"))
-  const expired = params.get("reason") === "expired"
+  const { login, switchWorkspace, workspaceId: activeId, status } = useAuth()
+  const next = internalPath(params.get("next")) ?? "/dashboard"
+  const reason = params.get("reason")
+  const expired = reason === "expired"
 
   const [email, setEmail] = React.useState("")
   const [password, setPassword] = React.useState("")
-  const [workspaceId, setWorkspaceId] = React.useState<string | undefined>()
   const [choices, setChoices] = React.useState<{ workspaceId: string; name: string; role: string }[] | null>(null)
   const [fieldErrors, setFieldErrors] = React.useState<{ email?: string; password?: string }>({})
   const [error, setError] = React.useState<string | null>(null)
@@ -45,9 +45,9 @@ export function LoginForm() {
 
     setLoading(true)
     try {
-      const s = await login({ email: email.trim(), password, workspaceId })
+      const s = await login({ email: email.trim(), password })
       // Several workspaces and the user has not chosen: let them pick before continuing.
-      if (!workspaceId && s.workspaces.length > 1 && !choices) {
+      if (s.workspaces.length > 1) {
         setChoices(s.workspaces)
         setLoading(false)
         return
@@ -60,11 +60,11 @@ export function LoginForm() {
   }
 
   const choose = async (id: string) => {
-    setWorkspaceId(id)
     setLoading(true)
     setError(null)
     try {
-      await login({ email: email.trim(), password, workspaceId: id })
+      // Already signed in to one of them: move this session instead of starting a second one.
+      if (id !== activeId) await switchWorkspace(id)
       router.replace(next)
     } catch (err) {
       setError(errorMessage(err))
@@ -105,6 +105,7 @@ export function LoginForm() {
       </div>
 
       {expired ? <div className="mb-4"><FormAlert tone="info" message="Your session expired. Please sign in again." /></div> : null}
+      {reason === "offline" ? <div className="mb-4"><FormAlert tone="info" message="The server could not be reached. Wait a moment, then reload this page or sign in." /></div> : null}
 
       <form onSubmit={submit} noValidate className="space-y-4">
         <FormAlert message={error} />
