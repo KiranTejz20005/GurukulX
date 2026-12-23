@@ -195,3 +195,68 @@ This section supersedes section 7 where they differ.
 - The single vitest failure seen earlier was never reproduced.
 - Forum reply UI, free-preview checkbox, drag-and-drop and colour contrast are not browser-tested.
 - The GitHub Actions workflow has not run.
+
+---
+
+## 9. Follow-up: reliability, features and interface (2026-12-23)
+
+This section supersedes section 8.3. It describes the work on the branch `feat/production-readiness`, based on `3251695`.
+
+### 9.1 Architecture
+
+The API stays one NestJS application with PostgreSQL. The new parts:
+
+| Part | Location | Purpose |
+|---|---|---|
+| Job queue | `apps/api/src/jobs` | Work stored in PostgreSQL, claimed with `FOR UPDATE SKIP LOCKED`. Six attempts over a little under three hours. Safe with several API instances. |
+| Events | `apps/api/src/events` | A change and its event are saved in one transaction. The event then creates analytics, notifications, email and webhook deliveries. |
+| Sessions | `apps/api/src/auth`, `account` | A session belongs to one workspace, can be listed and revoked, and rotates its refresh token under a lock. |
+| Startup and health | `config/env.ts`, `health` | Wrong configuration stops the API at startup. `/health/live`, `/health/ready` and a request id in every error. |
+
+The migrations `20261222090000_sessions_grading_jobs_webhooks` and `20261223090000_lesson_revision` only add to the schema; the first also fills course slugs.
+
+### 9.2 Features added
+
+Grading with feedback; printable certificates with public verification; library files in lessons; Markdown and YouTube/Vimeo lessons; learner notifications and queued email; account and sessions page; email verification; signed webhooks; learner programs; bulk invitations (CSV) and bulk enrollment.
+
+### 9.3 Verified by running
+
+| Check | Before this work | Now |
+|---|---|---|
+| API unit tests | 24 passed | 65 passed |
+| API integration tests | 140 (17 skipped when run without mail and storage) | 197 passed, 0 skipped |
+| Web tests | 67 passed | 448 passed |
+| Playwright | 17 passed | 28 passed |
+| Known vulnerabilities, production dependencies | not recorded | 0 |
+| Known vulnerabilities, all dependencies | 42 (4 critical) | 18, all moderate, all in Jest |
+
+Before section 9.6 was added, the integration suite also passed with a pool of one database connection, so no transaction waits for a second one.
+
+### 9.4 Behavior changes to know about
+
+- API key scopes are enforced. A key without scopes keeps full instructor access.
+- API keys cannot manage API keys, webhooks, accounts or workspace switching.
+- A revoked session keeps its current access token for up to 15 minutes.
+- A refresh token that was just replaced still works for 30 seconds, so two tabs do not sign each other out.
+- Webhook signing secrets depend on `JWT_SECRET`. Changing it changes them.
+- Deleting a media file that a lesson uses is refused (409).
+- When no database connection is free the API answers 503 with `Retry-After`.
+- Email verification is a reminder. `REQUIRE_EMAIL_VERIFICATION=true` makes it mandatory.
+
+### 9.5 Still open
+
+- The changed GitHub Actions workflow has not run.
+- The remaining advisories come from the file search library inside Jest. They need a Jest release; the only automatic fix is a downgrade.
+- The custom domain is stored but not used. Serving it needs DNS and certificates. The settings page says so.
+- About 1440 `no-unsafe-*` warnings remain in API integration tests; `src` has none.
+- No load test and no external penetration test were done.
+
+### 9.6 Second pass
+
+- **Editing clashes:** a lesson has a `revision` that goes up with every content change. `PATCH /modules/:id/lessons/:id` accepts it and answers 409 without saving when the lesson has moved on. The builder then offers to save only the changed fields or to load the other version. Clients that send no revision work as before.
+- **Search engines and link previews:** titles, descriptions and preview images of academy pages are made on the web server (`apps/web/lib/public-metadata.ts`), cached for 60 seconds. Lessons that are not a free preview are marked `noindex`. In Docker the web server reaches the API through `API_INTERNAL_URL`.
+- **Branding:** the primary color now also colors buttons and progress bars, the secondary color tints the welcome banner, and the favicon is used. Text on brand colors is black or white, whichever has more contrast.
+- **Job queue:** the start time of a new job came from a different clock than the one the worker compares it with, so a job could wait for the next poll. Both now use the same clock.
+- **Local services:** Mailpit and MinIO listen on this machine only. `INTEGRATIONS_BIND` opens them in `docker-compose.yml`.
+- **Demo data:** the certificate belongs to a finished course, and "Module 1:" is no longer shown twice. Running the seed again repairs old rows.
+- **Development tools:** `@nestjs/cli` and `@nestjs/schematics` 12, `@reticlehq/*` 4.3.
