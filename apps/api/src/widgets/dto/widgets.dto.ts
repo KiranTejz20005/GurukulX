@@ -9,9 +9,11 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { Trim } from '../../common/text';
 import { PageQueryDto } from '../../common/lms/page';
 
 export class CreateWidgetDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(100)

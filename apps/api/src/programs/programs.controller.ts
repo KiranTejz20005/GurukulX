@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   Patch,
   Post,
@@ -47,6 +48,17 @@ export class ProgramsController {
   @Get(':id')
   findOne(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.programs.findOne(user, id);
+  }
+
+  @Post(':id/enroll')
+  @HttpCode(200)
+  enroll(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.programs.enroll(user, id);
+  }
+
+  @Delete(':id/enroll')
+  leave(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.programs.leave(user, id);
   }
 
   @Patch(':id')

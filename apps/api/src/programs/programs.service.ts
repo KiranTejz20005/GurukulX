@@ -5,6 +5,8 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { EventsService } from '../events/events.service';
+import { courseSlug } from '../common/lms/slug';
 import type { AuthUser } from '../auth/auth.types';
 import { CreateProgramDto } from './dto/create-program.dto';
 import { UpdateProgramDto } from './dto/update-program.dto';
@@ -14,6 +16,7 @@ import { PageQueryDto, pageArgs } from '../common/lms/page';
 type Tx = Prisma.TransactionClient;
 const courseSummary = {
   id: true,
+  slug: true,
   title: true,
   description: true,
   thumbnail: true,
@@ -21,18 +24,133 @@ const courseSummary = {
   type: true,
 } as const;
 
+type LoadedProgram = Prisma.ProgramGetPayload<{
+  include: {
+    courses: {
+      include: {
+        course: {
+          select: typeof courseSummary & {
+            enrollments: { select: { progress: true; completedAt: true } };
+          };
+        };
+      };
+    };
+    enrollments: { select: { enrolledAt: true } };
+    _count: { select: { enrollments: true } };
+  };
+}>;
+
 @Injectable()
 export class ProgramsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private events: EventsService,
+  ) {}
 
   private include(user: AuthUser) {
     return {
       courses: {
         where: isStaff(user) ? {} : { course: { published: true } },
         orderBy: { order: 'asc' as const },
-        include: { course: { select: courseSummary } },
+        include: {
+          course: {
+            select: {
+              ...courseSummary,
+              enrollments: {
+                where: { userId: user.id },
+                select: { progress: true, completedAt: true },
+              },
+            },
+          },
+        },
       },
+      enrollments: {
+        where: { userId: user.id },
+        select: { enrolledAt: true },
+      },
+      _count: { select: { enrollments: true } },
     };
+  }
+
+  /** Adds where the caller stands in the program; their own progress only. */
+  private present(p: LoadedProgram) {
+    const { enrollments, _count, courses, ...program } = p;
+    const items = courses.map(({ course: c, ...link }) => {
+      const { enrollments: mine, ...course } = c;
+      return {
+        ...link,
+        course: { ...course, slug: courseSlug(c) },
+        enrolled: mine.length > 0,
+        progress: mine[0]?.completedAt ? 100 : (mine[0]?.progress ?? 0),
+        completed: Boolean(mine[0]?.completedAt),
+      };
+    });
+    const done = items.filter((c) => c.completed).length;
+    return {
+      ...program,
+      courses: items,
+      learnerCount: _count.enrollments,
+      enrolled: enrollments.length > 0,
+      enrolledAt: enrollments[0]?.enrolledAt ?? null,
+      progress: items.length
+        ? Math.floor(items.reduce((n, c) => n + c.progress, 0) / items.length)
+        : 0,
+      completed: items.length > 0 && done === items.length,
+    };
+  }
+
+  /**
+   * Joins the program and every published course in it. Idempotent, and also the way to pick up courses that
+   * were added later.
+   */
+  async enroll(user: AuthUser, id: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const program = await tx.program.findFirst({
+        where: { id, workspaceId: user.workspaceId, published: true },
+        select: {
+          courses: {
+            where: { course: { published: true } },
+            select: { courseId: true },
+          },
+        },
+      });
+      if (!program) throw new NotFoundException('Program not found');
+      if (!program.courses.length)
+        throw new BadRequestException('This program has no courses yet');
+      await tx.programEnrollment.createMany({
+        data: [{ programId: id, userId: user.id }],
+        skipDuplicates: true,
+      });
+      const created = await tx.enrollment.createManyAndReturn({
+        data: program.courses.map((c) => ({
+          courseId: c.courseId,
+          userId: user.id,
+        })),
+        skipDuplicates: true,
+        select: { courseId: true },
+      });
+      for (const { courseId } of created)
+        await this.events.record(tx, {
+          type: 'enrollment.created',
+          workspaceId: user.workspaceId,
+          userId: user.id,
+          courseId,
+        });
+    });
+    return this.findOne(user, id);
+  }
+
+  /** Leaves the program. Courses already started stay available to the learner. */
+  async leave(user: AuthUser, id: string) {
+    const { count } = await this.prisma.programEnrollment.deleteMany({
+      where: {
+        programId: id,
+        userId: user.id,
+        program: { workspaceId: user.workspaceId },
+      },
+    });
+    if (!count) throw new NotFoundException('You are not in this program');
+    return { success: true };
   }
 
   private async assertCourses(
@@ -70,7 +188,7 @@ export class ProgramsService {
       const p = await tx.program.create({
         data: {
           workspaceId: user.workspaceId,
-          title: dto.title.trim(),
+          title: dto.title,
           description: dto.description,
           published: dto.published ?? false,
         },
@@ -97,7 +215,7 @@ export class ProgramsService {
       }),
       this.prisma.program.count({ where }),
     ]);
-    return { items, total };
+    return { items: items.map((p) => this.present(p)), total };
   }
 
   async findOne(user: AuthUser, id: string) {
@@ -110,7 +228,7 @@ export class ProgramsService {
       include: this.include(user),
     });
     if (!p) throw new NotFoundException('Program not found');
-    return p;
+    return this.present(p);
   }
 
   private async owned(tx: Tx | PrismaService, user: AuthUser, id: string) {
@@ -129,7 +247,7 @@ export class ProgramsService {
       await tx.program.updateMany({
         where: { id, workspaceId: user.workspaceId },
         data: {
-          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+          ...(dto.title !== undefined ? { title: dto.title } : {}),
           ...(dto.description !== undefined
             ? { description: dto.description }
             : {}),

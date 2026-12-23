@@ -67,3 +67,42 @@ export function workspaceInviteTemplate(p: {
     ),
   };
 }
+
+export function verifyEmailTemplate(p: {
+  name?: string | null;
+  verifyUrl: string;
+}): MailTemplate {
+  const hello = p.name ? `Hi ${p.name},` : 'Hi,';
+  return {
+    subject: 'Confirm your email address for GurukulX',
+    text: `${hello}\n\nPlease confirm that this is your email address. The link is valid for 24 hours:\n${p.verifyUrl}\n\nIf you did not create a GurukulX account, ignore this email.`,
+    html: layout(
+      'Confirm your email address',
+      `<p>${escapeHtml(hello)}</p><p>Please confirm that this is your email address. The link is valid for 24 hours. If you did not create a GurukulX account, ignore this email.</p>`,
+      p.verifyUrl,
+      'Confirm email',
+    ),
+  };
+}
+
+export function learnerUpdateTemplate(p: {
+  name?: string | null;
+  workspaceName: string;
+  title: string;
+  message: string;
+  url: string;
+  cta: string;
+  settingsUrl: string;
+}): MailTemplate {
+  const hello = p.name ? `Hi ${p.name},` : 'Hi,';
+  return {
+    subject: `${p.title} - ${p.workspaceName}`.replace(/[\r\n]+/g, ' '),
+    text: `${hello}\n\n${p.message}\n\n${p.cta}: ${p.url}\n\nYou can turn these emails off in your account settings: ${p.settingsUrl}`,
+    html: layout(
+      p.title,
+      `<p>${escapeHtml(hello)}</p><p>${escapeHtml(p.message)}</p><p style="color:#555;font-size:12px">You can turn these emails off in <a href="${escapeHtml(p.settingsUrl)}">your account settings</a>.</p>`,
+      p.url,
+      p.cta,
+    ),
+  };
+}

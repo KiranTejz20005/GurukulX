@@ -16,7 +16,7 @@ const up = portOpen(MINIO.host, MINIO.port);
 const d = describeIf(
   up,
   'media e2e',
-  'Start MinIO on :9100 (user minio / minio12345).',
+  'Run `npm run infra:up`, or set TEST_S3_ENDPOINT / TEST_S3_KEY / TEST_S3_SECRET.',
 );
 
 d('media (real Postgres + real MinIO)', () => {
@@ -75,20 +75,22 @@ d('media (real Postgres + real MinIO)', () => {
     expect(row!.uploadedById).toBe(instructor.userId);
     const one = await request(srv())
       .get(`/media/${uploadedId}`)
-      .set(auth(student))
+      .set(auth(instructor))
       .expect(200);
     const dl = await fetch(one.body.downloadUrl);
     expect(dl.status).toBe(200);
     expect(Buffer.from(await dl.arrayBuffer()).equals(png)).toBe(true);
   });
 
-  it('student can list but cannot upload or delete', async () => {
+  it('the library is staff-only: students cannot browse, open, upload or delete', async () => {
     const list = await request(srv())
       .get('/media')
-      .set(auth(student))
+      .set(auth(instructor))
       .expect(200);
     expect(list.body.total).toBeGreaterThanOrEqual(1);
     expect(list.body.items[0].downloadUrl).toContain('X-Amz-Signature');
+    for (const path of ['/media', '/media/storage', `/media/${uploadedId}`])
+      await request(srv()).get(path).set(auth(student)).expect(403);
     await request(srv())
       .post('/media/upload')
       .set(auth(student))
@@ -222,7 +224,7 @@ d('media (real Postgres + real MinIO)', () => {
   it('storage stats and quota enforcement', async () => {
     const s = await request(srv())
       .get('/media/storage')
-      .set(auth(student))
+      .set(auth(instructor))
       .expect(200);
     expect(s.body.totalBytes).toBeGreaterThan(0);
     expect(s.body.breakdown.image).toBe(png.length);

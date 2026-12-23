@@ -6,39 +6,25 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { parseBranding } from '../common/lms/branding';
+import { freeWorkspaceSlug } from './workspace-slug';
+import { JobsService } from '../jobs/jobs.service';
 import type { AuthUser } from '../auth/auth.types';
 import {
   CreateWorkspaceDto,
   UpdateWorkspaceDto,
 } from './dto/create-workspace.dto';
 
-export function slugify(base: string): string {
-  const s = base
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36);
-  return s.length >= 3 ? s : `workspace-${s}`.replace(/-$/, '');
-}
-
-function parseBranding(raw: string | null): Record<string, unknown> | null {
-  if (!raw) return null;
-  try {
-    const v: unknown = JSON.parse(raw);
-    return v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 const isUniqueViolation = (e: unknown) =>
   e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
 
 @Injectable()
 export class WorkspacesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jobs: JobsService,
+  ) {}
 
   private shape(
     w: {
@@ -64,24 +50,11 @@ export class WorkspacesService {
     };
   }
 
-  private async freeSlug(base: string): Promise<string> {
-    const root = slugify(base);
-    for (let i = 0; i < 6; i++) {
-      const slug =
-        i === 0
-          ? root
-          : `${root.slice(0, 33)}-${randomBytes(2).toString('hex')}`;
-      if (!(await this.prisma.workspace.findUnique({ where: { slug } })))
-        return slug;
-    }
-    return `${root.slice(0, 27)}-${randomBytes(6).toString('hex')}`;
-  }
-
   /** Creates a NEW workspace owned by the caller (ADMIN). The client then calls POST /auth/switch-workspace. */
   async create(user: AuthUser, dto: CreateWorkspaceDto) {
     if (user.apiKeyId)
       throw new ForbiddenException('API keys cannot create workspaces');
-    const slug = dto.slug ?? (await this.freeSlug(dto.name));
+    const slug = dto.slug ?? (await freeWorkspaceSlug(this.prisma, dto.name));
     try {
       const ws = await this.prisma.$transaction(async (tx) => {
         const w = await tx.workspace.create({ data: { name: dto.name, slug } });
@@ -166,7 +139,20 @@ export class WorkspacesService {
       throw new BadRequestException(
         'confirmSlug does not match the workspace slug',
       );
-    await this.prisma.workspace.delete({ where: { id: w.id } });
+    await this.prisma.$transaction(async (tx) => {
+      const files = await tx.media.findMany({
+        where: { workspaceId: w.id, storageKey: { not: null } },
+        select: { storageKey: true },
+      });
+      const keys = files.map((f) => f.storageKey!);
+      for (let i = 0; i < keys.length; i += 500)
+        await this.jobs.enqueue(
+          'storage.delete',
+          { keys: keys.slice(i, i + 500) },
+          { tx },
+        );
+      await tx.workspace.delete({ where: { id: w.id } });
+    });
     return { success: true };
   }
 

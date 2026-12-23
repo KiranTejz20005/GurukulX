@@ -23,11 +23,13 @@ export class MediaController {
   constructor(private readonly media: MediaService) {}
 
   @Get()
+  @Roles('INSTRUCTOR')
   findAll(@WorkspaceId() ws: string, @Query() q: ListMediaQueryDto) {
     return this.media.findAll(ws, q);
   }
 
   @Get('storage')
+  @Roles('INSTRUCTOR')
   storage(@WorkspaceId() ws: string) {
     return this.media.getStorageStats(ws);
   }
@@ -62,6 +64,7 @@ export class MediaController {
   }
 
   @Get(':id')
+  @Roles('INSTRUCTOR')
   findOne(@WorkspaceId() ws: string, @Param('id') id: string) {
     return this.media.findOne(id, ws);
   }

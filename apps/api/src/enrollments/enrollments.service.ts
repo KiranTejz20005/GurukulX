@@ -4,22 +4,34 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Certificate, Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
+import { computeValidUntil } from '../compliance/compliance.logic';
+import { EventsService } from '../events/events.service';
+import { StorageService } from '../storage/storage.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ComplianceService } from '../compliance/compliance.service';
 import type { AuthUser } from '../auth/auth.types';
-import { CatalogQueryDto } from './dto/enrollments.dto';
+import {
+  BulkEnrollDto,
+  CatalogQueryDto,
+  GradeSubmissionDto,
+  SubmissionsQueryDto,
+} from './dto/enrollments.dto';
 import { PageQueryDto, envelope, pageArgs } from '../common/lms/page';
 import { isStaff } from '../common/lms/roles';
-import { slugMap } from '../common/lms/slug';
+import { courseSlug } from '../common/lms/slug';
+import { lessonMedia, mediaSelect } from '../common/lms/lesson-media';
+import { lockEnrollment, percent } from '../common/lms/progress';
 import { notifySafe } from '../common/lms/notify';
+import { parseBranding } from '../common/lms/branding';
 import { gradeQuiz, parseQuestions, studentQuestion } from '../common/lms/quiz';
 
 type Tx = Prisma.TransactionClient;
 const courseCard = {
   id: true,
+  slug: true,
   title: true,
   description: true,
   thumbnail: true,
@@ -32,6 +44,8 @@ export class EnrollmentsService {
     private prisma: PrismaService,
     private notifications: NotificationsService,
     private compliance: ComplianceService,
+    private events: EventsService,
+    private storage: StorageService,
   ) {}
 
   // ---------------------------------------------------------------- helpers
@@ -75,6 +89,7 @@ export class EnrollmentsService {
         module: { include: { course: true } },
         quiz: true,
         assignment: true,
+        media: mediaSelect,
       },
     });
     if (!lesson) throw new NotFoundException('Lesson not found');
@@ -101,7 +116,11 @@ export class EnrollmentsService {
     return rows;
   }
 
-  /** Recomputes Enrollment.progress; on first reaching 100% sets completedAt and issues the certificate. */
+  /**
+   * Recomputes Enrollment.progress. Reaching 100% for the first time completes the course: completion date,
+   * certificate, compliance record and the event are written in the caller's transaction, all or nothing.
+   * The caller must hold the enrollment lock (`lockEnrollment`).
+   */
   private async recalc(tx: Tx, userId: string, courseId: string) {
     const lessons = await this.publishedLessonIds(tx, courseId);
     const ids = lessons.map((l) => l.id);
@@ -110,44 +129,70 @@ export class EnrollmentsService {
           where: { userId, completed: true, lessonId: { in: ids } },
         })
       : 0;
-    const progress = ids.length ? Math.round((done / ids.length) * 100) : 0;
-    const enrollment = await tx.enrollment.update({
+    const progress = percent(done, ids.length);
+    const before = await tx.enrollment.findUniqueOrThrow({
       where: { userId_courseId: { userId, courseId } },
-      data: { progress },
     });
-    let certificate: Awaited<
-      ReturnType<EnrollmentsService['issueCertificate']>
-    > | null = null;
-    let justCompleted = false;
-    if (progress === 100) {
-      const { count } = await tx.enrollment.updateMany({
-        where: { id: enrollment.id, completedAt: null },
-        data: { completedAt: new Date() },
+    const justCompleted = progress === 100 && before.completedAt === null;
+    const now = new Date();
+    await tx.enrollment.update({
+      where: { id: before.id },
+      data: { progress, ...(justCompleted ? { completedAt: now } : {}) },
+    });
+    let certificate: Certificate | null = null;
+    if (progress === 100)
+      certificate = await this.issueCertificate(
+        tx,
+        userId,
+        courseId,
+        justCompleted,
+        now,
+      );
+    if (justCompleted && certificate) {
+      // Starts or renews the validity window of COMPLIANCE courses (no-op otherwise).
+      await this.compliance.recordCompletion(courseId, userId, now, tx);
+      await this.events.record(tx, {
+        type: 'course.completed',
+        workspaceId: certificate.workspaceId,
+        userId,
+        courseId,
+        certificateId: certificate.id,
       });
-      justCompleted = count === 1;
-      certificate = await this.issueCertificate(tx, userId, courseId);
     }
     return {
       progress,
-      completed: progress === 100 || enrollment.completedAt !== null,
+      completed: progress === 100 || before.completedAt !== null,
       certificate,
       justCompleted,
     };
   }
 
-  private async issueCertificate(tx: Tx, userId: string, courseId: string) {
-    const existing = await tx.certificate.findFirst({
-      where: { userId, courseId, status: 'ACTIVE' },
-    });
-    if (existing) return existing;
+  /**
+   * The learner's current certificate, created when missing. Completing a COMPLIANCE course again is a
+   * recertification: it gets a new certificate and retires the previous one.
+   */
+  private async issueCertificate(
+    tx: Tx,
+    userId: string,
+    courseId: string,
+    justCompleted: boolean,
+    now = new Date(),
+  ): Promise<Certificate> {
     const course = await tx.course.findUniqueOrThrow({
       where: { id: courseId },
     });
-    const now = new Date();
-    let expiresAt: Date | null = null;
-    if (course.type === 'COMPLIANCE' && course.validityMonths) {
-      expiresAt = new Date(now);
-      expiresAt.setMonth(expiresAt.getMonth() + course.validityMonths);
+    const current = { userId, courseId, status: 'ACTIVE' };
+    if (justCompleted && course.type === 'COMPLIANCE') {
+      await tx.certificate.updateMany({
+        where: current,
+        data: { status: 'EXPIRED' },
+      });
+    } else {
+      const existing = await tx.certificate.findFirst({
+        where: current,
+        orderBy: { issuedAt: 'desc' },
+      });
+      if (existing) return existing;
     }
     return tx.certificate.create({
       data: {
@@ -156,7 +201,10 @@ export class EnrollmentsService {
         courseId,
         certificateNumber: `GX-${now.getFullYear()}-${randomBytes(6).toString('hex').toUpperCase()}`,
         issuedAt: now,
-        expiresAt,
+        expiresAt:
+          course.type === 'COMPLIANCE'
+            ? computeValidUntil(now, course.validityMonths)
+            : null,
       },
     });
   }
@@ -181,14 +229,12 @@ export class EnrollmentsService {
     r: { justCompleted: boolean },
   ) {
     if (r.justCompleted) {
-      // Starts/renews the compliance validity window for COMPLIANCE-type courses (no-op otherwise).
-      await this.compliance.recordCompletion(course.id, user.id);
       await notifySafe(this.notifications, {
         workspaceId: user.workspaceId,
         type: 'SYSTEM',
         title: 'Course completed',
         message: `A learner completed "${course.title}".`,
-        link: `/courses`,
+        link: `/courses/${course.id}/people`,
       });
     }
   }
@@ -202,7 +248,7 @@ export class EnrollmentsService {
       ...(q.q ? { title: { contains: q.q, mode: 'insensitive' } } : {}),
     };
     const { page, pageSize, skip, take } = pageArgs(q);
-    const [rows, total, all] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.course.findMany({
         where,
         skip,
@@ -222,15 +268,10 @@ export class EnrollmentsService {
         },
       }),
       this.prisma.course.count({ where }),
-      this.prisma.course.findMany({
-        where: { workspaceId: user.workspaceId },
-        select: { id: true, title: true, createdAt: true },
-      }),
     ]);
-    const slugs = slugMap(all);
     const items = rows.map(({ enrollments, tags, ...c }) => ({
       ...c,
-      slug: slugs.get(c.id) ?? c.id,
+      slug: courseSlug(c),
       tags: tags.map((t) => t.tag),
       enrolled: enrollments.length > 0,
       progress: enrollments[0]?.progress ?? 0,
@@ -243,8 +284,17 @@ export class EnrollmentsService {
     const existing = await this.findEnrollment(user, courseId);
     if (existing) return { ...existing, created: false };
     try {
-      const created = await this.prisma.enrollment.create({
-        data: { userId: user.id, courseId },
+      const created = await this.prisma.$transaction(async (tx) => {
+        const row = await tx.enrollment.create({
+          data: { userId: user.id, courseId },
+        });
+        await this.events.record(tx, {
+          type: 'enrollment.created',
+          workspaceId: user.workspaceId,
+          userId: user.id,
+          courseId,
+        });
+        return row;
       });
       const me = await this.prisma.user.findUnique({
         where: { id: user.id },
@@ -269,6 +319,60 @@ export class EnrollmentsService {
     }
   }
 
+  /**
+   * Staff enroll workspace members, addressed by id or email. Addresses without an account in this workspace
+   * are reported back instead of failing the whole request.
+   */
+  async enrollMany(user: AuthUser, courseId: string, dto: BulkEnrollDto) {
+    const course = await this.publishedCourse(user, courseId);
+    const ids = dto.userIds ?? [];
+    const emails = dto.emails ?? [];
+    if (!ids.length && !emails.length)
+      throw new BadRequestException('Choose at least one person to enroll');
+    const members = await this.prisma.workspaceMember.findMany({
+      where: {
+        workspaceId: user.workspaceId,
+        OR: [{ userId: { in: ids } }, { user: { email: { in: emails } } }],
+      },
+      select: { userId: true, user: { select: { email: true } } },
+    });
+    const knownIds = new Set(members.map((m) => m.userId));
+    const knownEmails = new Set(members.map((m) => m.user.email));
+    const created = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.enrollment.createManyAndReturn({
+        data: [...knownIds].map((userId) => ({ userId, courseId: course.id })),
+        skipDuplicates: true,
+        select: { userId: true },
+      });
+      for (const { userId } of rows)
+        await this.events.record(tx, {
+          type: 'enrollment.created',
+          workspaceId: user.workspaceId,
+          userId,
+          courseId: course.id,
+          ...(userId === user.id ? {} : { byUserId: user.id }),
+        });
+      return rows;
+    });
+    return {
+      enrolled: created.length,
+      alreadyEnrolled: knownIds.size - created.length,
+      notMembers: [
+        ...ids.filter((i) => !knownIds.has(i)),
+        ...emails.filter((e) => !knownEmails.has(e)),
+      ],
+    };
+  }
+
+  /** Removes access to the course. Lesson progress and certificates are kept, so enrolling again resumes. */
+  async unenroll(user: AuthUser, courseId: string, userId: string) {
+    const { count } = await this.prisma.enrollment.deleteMany({
+      where: { courseId, userId, course: { workspaceId: user.workspaceId } },
+    });
+    if (!count) throw new NotFoundException('Enrollment not found');
+    return { success: true };
+  }
+
   async mine(user: AuthUser, q: PageQueryDto) {
     const where: Prisma.EnrollmentWhereInput = {
       userId: user.id,
@@ -288,7 +392,15 @@ export class EnrollmentsService {
       }),
       this.prisma.enrollment.count({ where }),
     ]);
-    return envelope(items, total, page, pageSize);
+    return envelope(
+      items.map((e) => ({
+        ...e,
+        course: { ...e.course, slug: courseSlug(e.course) },
+      })),
+      total,
+      page,
+      pageSize,
+    );
   }
 
   /** My enrollment in one course, with the lesson outline and per-lesson completion. */
@@ -321,6 +433,7 @@ export class EnrollmentsService {
       enrollment,
       course: {
         id: course.id,
+        slug: courseSlug(course),
         title: course.title,
         description: course.description,
         thumbnail: course.thumbnail,
@@ -448,6 +561,7 @@ export class EnrollmentsService {
       isPublished: lesson.isPublished,
       content: lesson.content,
       videoUrl: lesson.videoUrl,
+      media: await lessonMedia(this.storage, lesson.media),
       completed: progress?.completed ?? false,
       quiz: lesson.quiz
         ? {
@@ -498,6 +612,7 @@ export class EnrollmentsService {
       }
     }
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockEnrollment(tx, user.id, courseId);
       await this.setProgress(tx, user.id, lessonId, completed);
       return this.recalc(tx, user.id, courseId);
     });
@@ -526,6 +641,7 @@ export class EnrollmentsService {
     const passed = g.percentage >= quiz.passingScore;
 
     const out = await this.prisma.$transaction(async (tx) => {
+      await lockEnrollment(tx, user.id, courseId);
       const attempt = await tx.quizAttempt.create({
         data: { userId: user.id, quizId: quiz.id, score: g.percentage, passed },
       });
@@ -566,8 +682,27 @@ export class EnrollmentsService {
       throw new NotFoundException('This lesson has no assignment');
     const assignmentId = lesson.assignment.id;
     const out = await this.prisma.$transaction(async (tx) => {
-      const submission = await tx.submission.create({
-        data: { userId: user.id, assignmentId, content },
+      await lockEnrollment(tx, user.id, courseId);
+      // Until it is graded a new submission replaces the previous one, so there is one thing to grade.
+      const open = await tx.submission.findFirst({
+        where: { userId: user.id, assignmentId, grade: null },
+        orderBy: { submittedAt: 'desc' },
+        select: { id: true },
+      });
+      const submission = open
+        ? await tx.submission.update({
+            where: { id: open.id },
+            data: { content, submittedAt: new Date() },
+          })
+        : await tx.submission.create({
+            data: { userId: user.id, assignmentId, content },
+          });
+      await this.events.record(tx, {
+        type: 'submission.created',
+        workspaceId: user.workspaceId,
+        userId: user.id,
+        courseId,
+        submissionId: submission.id,
       });
       await this.setProgress(tx, user.id, lessonId, true);
       const rec = await this.recalc(tx, user.id, courseId);
@@ -579,7 +714,7 @@ export class EnrollmentsService {
       type: 'SUBMISSION',
       title: 'Assignment submitted',
       message: `A learner submitted "${lesson.title}".`,
-      link: `/courses/${courseId}`,
+      link: `/grading?courseId=${courseId}`,
     });
     return {
       submission: out.submission,
@@ -618,7 +753,71 @@ export class EnrollmentsService {
     return envelope(items, total, page, pageSize);
   }
 
-  async grade(user: AuthUser, submissionId: string, grade: number) {
+  /** Submissions across the workspace, oldest ungraded work first. */
+  async submissions(user: AuthUser, q: SubmissionsQueryDto) {
+    const where: Prisma.SubmissionWhereInput = {
+      assignment: {
+        lesson: {
+          module: {
+            course: {
+              workspaceId: user.workspaceId,
+              ...(q.courseId ? { id: q.courseId } : {}),
+            },
+          },
+        },
+      },
+      ...(q.status === 'ungraded' ? { grade: null } : {}),
+      ...(q.status === 'graded' ? { grade: { not: null } } : {}),
+    };
+    const { page, pageSize, skip, take } = pageArgs(q);
+    const [rows, total] = await Promise.all([
+      this.prisma.submission.findMany({
+        where,
+        skip,
+        take,
+        orderBy: [
+          { submittedAt: q.status === 'ungraded' ? 'asc' : 'desc' },
+          { id: 'asc' },
+        ],
+        include: {
+          user: { select: { id: true, name: true, email: true } },
+          gradedBy: { select: { id: true, name: true } },
+          assignment: {
+            select: {
+              id: true,
+              prompt: true,
+              dueDate: true,
+              lesson: {
+                select: {
+                  id: true,
+                  title: true,
+                  module: {
+                    select: { course: { select: { id: true, title: true } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.submission.count({ where }),
+    ]);
+    const items = rows.map(({ assignment, ...s }) => ({
+      ...s,
+      gradedById: undefined, // internal id, left out of the JSON
+      late: assignment.dueDate !== null && s.submittedAt > assignment.dueDate,
+      assignment: {
+        id: assignment.id,
+        prompt: assignment.prompt,
+        dueDate: assignment.dueDate,
+      },
+      lesson: { id: assignment.lesson.id, title: assignment.lesson.title },
+      course: assignment.lesson.module.course,
+    }));
+    return envelope(items, total, page, pageSize);
+  }
+
+  async grade(user: AuthUser, submissionId: string, dto: GradeSubmissionDto) {
     const sub = await this.prisma.submission.findFirst({
       where: {
         id: submissionId,
@@ -626,12 +825,36 @@ export class EnrollmentsService {
           lesson: { module: { course: { workspaceId: user.workspaceId } } },
         },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        userId: true,
+        assignment: {
+          select: {
+            lesson: { select: { module: { select: { courseId: true } } } },
+          },
+        },
+      },
     });
     if (!sub) throw new NotFoundException('Submission not found');
-    return this.prisma.submission.update({
-      where: { id: submissionId },
-      data: { grade },
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.submission.update({
+        where: { id: submissionId },
+        data: {
+          grade: dto.grade,
+          feedback:
+            dto.feedback === undefined ? undefined : dto.feedback || null,
+          gradedAt: new Date(),
+          gradedById: user.id,
+        },
+      });
+      await this.events.record(tx, {
+        type: 'submission.graded',
+        workspaceId: user.workspaceId,
+        userId: sub.userId,
+        courseId: sub.assignment.lesson.module.courseId,
+        submissionId,
+      });
+      return updated;
     });
   }
 
@@ -663,21 +886,48 @@ export class EnrollmentsService {
       include: {
         course: { select: { id: true, title: true } },
         user: { select: { id: true, name: true } },
+        workspace: { select: { name: true, branding: true } },
       },
     });
     if (!c) throw new NotFoundException('Certificate not found');
-    return c;
+    const { workspace, ...certificate } = c;
+    return {
+      ...certificate,
+      organization: {
+        name: workspace.name,
+        branding: parseBranding(workspace.branding),
+      },
+    };
   }
 
+  /**
+   * Finishes a course whose lessons are all done but which is not completed yet (the last open lesson was
+   * removed by its author), and returns the certificate. Idempotent.
+   */
   async claimCertificate(user: AuthUser, courseId: string) {
-    await this.publishedCourse(user, courseId);
-    const enrollment = await this.findEnrollment(user, courseId);
-    if (!enrollment)
+    const course = await this.publishedCourse(user, courseId);
+    if (!(await this.findEnrollment(user, courseId)))
       throw new NotFoundException('You are not enrolled in this course');
-    if (!enrollment.completedAt)
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockEnrollment(tx, user.id, courseId);
+      const enrollment = await tx.enrollment.findUniqueOrThrow({
+        where: { userId_courseId: { userId: user.id, courseId } },
+      });
+      if (enrollment.completedAt)
+        return {
+          justCompleted: false,
+          certificate: await this.issueCertificate(
+            tx,
+            user.id,
+            courseId,
+            false,
+          ),
+        };
+      return this.recalc(tx, user.id, courseId);
+    });
+    if (!result.certificate)
       throw new BadRequestException('Complete the course first');
-    return this.prisma.$transaction((tx) =>
-      this.issueCertificate(tx, user.id, courseId),
-    );
+    await this.afterCompletion(user, course, result);
+    return result.certificate;
   }
 }

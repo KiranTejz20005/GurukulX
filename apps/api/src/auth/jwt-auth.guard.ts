@@ -1,6 +1,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -9,7 +10,8 @@ import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'crypto';
 import type { Request } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
-import { IS_PUBLIC_KEY } from './decorators';
+import { IS_PUBLIC_KEY, SESSION_ONLY_KEY } from './decorators';
+import { scopesAllow } from './scopes';
 import { AuthUser, JwtPayload } from './auth.types';
 
 export const sha256 = (v: string) =>
@@ -51,10 +53,22 @@ export class JwtAuthGuard implements CanActivate {
       else throw new UnauthorizedException('Authentication required');
     } catch (e) {
       if (isPublic) return true; // bad credentials on a public route are ignored, not fatal
-      throw e instanceof UnauthorizedException
-        ? e
-        : new UnauthorizedException('Invalid credentials');
+      // Anything else (e.g. the database is down) is a server problem. Reporting it as bad credentials
+      // would sign everybody out.
+      throw e;
     }
+    if (isPublic || !req.user?.apiKeyId) return true;
+
+    const sessionOnly = this.reflector.getAllAndOverride<boolean>(
+      SESSION_ONLY_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (sessionOnly)
+      throw new ForbiddenException('API keys cannot be used for this action');
+    if (!scopesAllow(req.user.scopes ?? [], req.method, req.path))
+      throw new ForbiddenException(
+        'This API key does not have the scope for this request',
+      );
     return true;
   }
 
@@ -72,7 +86,12 @@ export class JwtAuthGuard implements CanActivate {
     });
     if (!member)
       throw new UnauthorizedException('Workspace membership no longer valid');
-    return { id: payload.sub, workspaceId: payload.wid, role: member.role };
+    return {
+      id: payload.sub,
+      workspaceId: payload.wid,
+      role: member.role,
+      sessionId: payload.sid,
+    };
   }
 
   private async fromApiKey(key: string): Promise<AuthUser> {
@@ -99,10 +118,13 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException(
         'API key owner is no longer a workspace member',
       );
-    await this.prisma.apiKey.update({
-      where: { id: record.id },
-      data: { lastUsedAt: new Date() },
-    });
+    // Minute precision is enough, and avoids a write on every request.
+    const minuteAgo = new Date(Date.now() - 60_000);
+    if (!record.lastUsedAt || record.lastUsedAt < minuteAgo)
+      await this.prisma.apiKey.updateMany({
+        where: { id: record.id },
+        data: { lastUsedAt: new Date() },
+      });
     // An API key never exceeds its creator's role, and never exceeds INSTRUCTOR (no admin actions via key).
     const role = member.role === 'ADMIN' ? 'INSTRUCTOR' : member.role;
     return {

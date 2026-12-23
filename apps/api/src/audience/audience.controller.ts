@@ -11,9 +11,10 @@ import {
 } from '@nestjs/common';
 import { CurrentUser, Roles, WorkspaceId } from '../auth/decorators';
 import type { AuthUser } from '../auth/auth.types';
-import { PageQueryDto } from '../common/admin-pagination';
+import { PageQueryDto } from '../common/lms/page';
 import { AudienceService } from './audience.service';
 import {
+  BulkInviteDto,
   InviteDto,
   MembersQueryDto,
   ResetProgressDto,
@@ -34,6 +35,13 @@ export class AudienceController {
   @Roles('INSTRUCTOR')
   invite(@CurrentUser() user: AuthUser, @Body() dto: InviteDto) {
     return this.audience.inviteMember(user, dto.email, dto.role);
+  }
+
+  @Post('invite/bulk')
+  @HttpCode(202)
+  @Roles('INSTRUCTOR')
+  inviteMany(@CurrentUser() user: AuthUser, @Body() dto: BulkInviteDto) {
+    return this.audience.inviteMany(user, dto.emails, dto.role, dto.courseIds);
   }
 
   @Get('invites')

@@ -395,4 +395,84 @@ describe('Modules & lessons (e2e)', () => {
       await c.prisma.module.count({ where: { courseId: course.id } }),
     ).toBe(1);
   });
+
+  describe('two people editing one lesson', () => {
+    let url: string;
+    const save = (who: { accessToken: string }, body: object) =>
+      api(app).patch(url).set(auth(who)).send(body);
+    const stored = async () =>
+      (await api(app).get(url).set(auth(c.admin)).expect(200)).body as {
+        title: string;
+        content: string | null;
+        revision: number;
+      };
+    beforeEach(async () => {
+      const course = await mkCourse(app, c.instructor);
+      const m = await mkModule(app, c.instructor, course.id);
+      const l = await mkLesson(app, c.instructor, m.id, {
+        title: 'L',
+        type: 'QUIZ',
+      });
+      url = `/modules/${m.id}/lessons/${l.id}`;
+    });
+    const quiz = {
+      questions: [{ text: 'Q', options: ['a', 'b'], correctAnswer: 'a' }],
+    };
+
+    it('refuses a save based on an older revision and changes nothing', async () => {
+      expect((await stored()).revision).toBe(1);
+      await save(c.admin, { content: 'first', revision: 1 }).expect(200);
+      const res = await save(c.instructor, {
+        title: 'late',
+        quiz,
+        revision: 1,
+      }).expect(409);
+      expect((res.body as { message: string }).message).toMatch(
+        /someone else/i,
+      );
+      expect(await stored()).toMatchObject({
+        title: 'L',
+        content: 'first',
+        revision: 2,
+        quiz: null,
+      });
+      await save(c.instructor, { title: 'late', revision: 2 }).expect(200);
+      expect(await stored()).toMatchObject({ title: 'late', content: 'first' });
+    });
+
+    it('lets exactly one of several simultaneous saves through', async () => {
+      const codes = await Promise.all(
+        [1, 2, 3, 4].map(
+          async (n) =>
+            (await save(c.admin, { content: `v${n}`, revision: 1 })).status,
+        ),
+      );
+      expect(codes.sort()).toEqual([200, 409, 409, 409]);
+      expect((await stored()).revision).toBe(2);
+    });
+
+    it('still accepts clients that send no revision', async () => {
+      await save(c.admin, { content: 'x' }).expect(200);
+      await save(c.instructor, { content: 'y' }).expect(200);
+      expect(await stored()).toMatchObject({ content: 'y', revision: 3 });
+    });
+
+    it('counts quiz changes, but not publishing or a refused save', async () => {
+      await save(c.admin, { isPublished: true }).expect(200);
+      await save(c.admin, { type: 'VIDEO', quiz }).expect(400);
+      expect((await stored()).revision).toBe(1);
+      await api(app)
+        .put(`${url}/quiz`)
+        .set(auth(c.admin))
+        .send(quiz)
+        .expect(200);
+      expect((await stored()).revision).toBe(2);
+      await save(c.admin, { revision: 0 }).expect(400);
+    });
+
+    it('answers 404, not 409, for a lesson that is gone', async () => {
+      await api(app).delete(url).set(auth(c.admin)).expect(200);
+      await save(c.instructor, { content: 'x', revision: 1 }).expect(404);
+    });
+  });
 });

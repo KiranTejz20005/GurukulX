@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { pageArgs, paged } from '../common/admin-pagination';
+import { newCourseSlug } from '../common/lms/slug';
+import { envelope, pageArgs } from '../common/lms/page';
 import {
   ComplianceCount,
   ComplianceStatus,
@@ -252,7 +254,7 @@ export class ComplianceService {
         cycleNumber: r.cycleNumber,
       };
     });
-    return paged(items, filtered.length, page, pageSize);
+    return envelope(items, filtered.length, page, pageSize);
   }
 
   private async assertTarget(
@@ -329,6 +331,7 @@ export class ComplianceService {
         workspaceId,
         instructorId,
         title: data.title,
+        slug: await newCourseSlug(this.prisma, workspaceId, data.title),
         description: data.description,
         type: 'COMPLIANCE',
         validityMonths: data.validityMonths ?? DEFAULT_VALIDITY_MONTHS,
@@ -347,13 +350,14 @@ export class ComplianceService {
     courseId: string,
     userId: string,
     completedAt = new Date(),
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
-    const course = await this.prisma.course.findUnique({
+    const course = await db.course.findUnique({
       where: { id: courseId },
       select: { type: true, validityMonths: true },
     });
     if (!course || course.type !== 'COMPLIANCE') return null;
-    const latest = await this.prisma.courseCompletionRecord.findFirst({
+    const latest = await db.courseCompletionRecord.findFirst({
       where: { courseId, userId },
       orderBy: { cycleNumber: 'desc' },
     });
@@ -365,12 +369,12 @@ export class ComplianceService {
     };
     if (latest) {
       if (latest.status === 'waived') return latest;
-      return this.prisma.courseCompletionRecord.update({
+      return db.courseCompletionRecord.update({
         where: { id: latest.id },
         data,
       });
     }
-    return this.prisma.courseCompletionRecord.create({
+    return db.courseCompletionRecord.create({
       data: { courseId, userId, cycleNumber: 1, ...data },
     });
   }

@@ -1,8 +1,10 @@
 import { PartialType } from '@nestjs/mapped-types';
 import { IsString, MaxLength, MinLength, IsOptional } from 'class-validator';
+import { Trim } from '../../common/text';
 import { PageQueryDto } from '../../common/lms/page';
 
 export class CreateForumDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(200)
@@ -16,6 +18,7 @@ export class CreateForumDto {
 export class UpdateForumDto extends PartialType(CreateForumDto) {}
 
 export class CreatePostDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(5000)

@@ -4,13 +4,20 @@ import {
   ArrayNotEmpty,
   IsArray,
   IsInt,
+  IsOptional,
   IsString,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { CreateLessonDto } from './create-lesson.dto';
 
-export class UpdateLessonDto extends PartialType(CreateLessonDto) {}
+export class UpdateLessonDto extends PartialType(CreateLessonDto) {
+  /** The revision the edits are based on. When the lesson has a newer one, nothing is saved (409). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  revision?: number;
+}
 
 export class ReorderLessonDto {
   @Type(() => Number)

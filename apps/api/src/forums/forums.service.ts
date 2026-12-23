@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { EventsService } from '../events/events.service';
 import type { AuthUser } from '../auth/auth.types';
 import { CreateForumDto, UpdateForumDto } from './dto/forums.dto';
 import { PageQueryDto, envelope, pageArgs } from '../common/lms/page';
@@ -20,6 +21,7 @@ export class ForumsService {
   constructor(
     private prisma: PrismaService,
     private notifications: NotificationsService,
+    private events: EventsService,
   ) {}
 
   async findAll(workspaceId: string, q: PageQueryDto) {
@@ -49,7 +51,7 @@ export class ForumsService {
     return this.prisma.forum.create({
       data: {
         workspaceId,
-        title: dto.title.trim(),
+        title: dto.title,
         description: dto.description,
       },
       include: { _count: { select: { posts: true } } },
@@ -97,7 +99,7 @@ export class ForumsService {
     await this.forumOr404(workspaceId, id);
     await this.prisma.forum.updateMany({
       where: { id, workspaceId },
-      data: { ...dto, ...(dto.title ? { title: dto.title.trim() } : {}) },
+      data: dto,
     });
     return this.forumOr404(workspaceId, id);
   }
@@ -115,6 +117,7 @@ export class ForumsService {
     parentId?: string,
   ) {
     const forum = await this.forumOr404(user.workspaceId, forumId);
+    let answered: string | null = null;
     if (parentId) {
       const parent = await this.prisma.forumPost.findFirst({
         where: { id: parentId, forumId },
@@ -122,22 +125,34 @@ export class ForumsService {
       if (!parent) throw new NotFoundException('Parent post not found');
       if (parent.parentId)
         throw new BadRequestException('Replies can only be one level deep');
+      if (parent.userId !== user.id) answered = parent.userId;
     }
-    const post = await this.prisma.forumPost.create({
-      data: {
-        forumId,
-        userId: user.id,
-        content: content.trim(),
-        parentId: parentId ?? null,
-      },
-      include: { user: author },
+    const post = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.forumPost.create({
+        data: {
+          forumId,
+          userId: user.id,
+          content,
+          parentId: parentId ?? null,
+        },
+        include: { user: author },
+      });
+      if (answered)
+        await this.events.record(tx, {
+          type: 'forum.replied',
+          workspaceId: user.workspaceId,
+          userId: answered,
+          byUserId: user.id,
+          forumId,
+        });
+      return created;
     });
     await notifySafe(this.notifications, {
       workspaceId: user.workspaceId,
       type: 'FORUM_POST',
       title: 'New Community Discussion Post',
       message: `${post.user.name ?? 'A member'} posted in "${forum.title}": "${post.content.slice(0, 60)}${post.content.length > 60 ? '…' : ''}"`,
-      link: `/community`,
+      link: `/community/${forumId}`,
       actorName: post.user.name ?? undefined,
     });
     return post;

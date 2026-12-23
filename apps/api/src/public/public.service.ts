@@ -1,12 +1,18 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CatalogQueryDto } from '../enrollments/dto/enrollments.dto';
+import { parseBranding } from '../common/lms/branding';
 import { envelope, pageArgs } from '../common/lms/page';
-import { slugMap } from '../common/lms/slug';
+import { byIdOrSlug, courseSlug } from '../common/lms/slug';
+import { lessonMedia, mediaSelect } from '../common/lms/lesson-media';
+import { StorageService } from '../storage/storage.service';
 
 @Injectable()
 export class PublicService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private storage: StorageService,
+  ) {}
 
   private async ws(slug: string) {
     const ws = await this.prisma.workspace.findFirst({
@@ -40,7 +46,7 @@ export class PublicService {
         : {}),
     };
     const { page, pageSize, skip, take } = pageArgs(q);
-    const [rows, total, all] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.course.findMany({
         where,
         skip,
@@ -48,6 +54,7 @@ export class PublicService {
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         select: {
           id: true,
+          slug: true,
           title: true,
           description: true,
           thumbnail: true,
@@ -64,15 +71,10 @@ export class PublicService {
         },
       }),
       this.prisma.course.count({ where }),
-      this.prisma.course.findMany({
-        where: { workspaceId: ws.id },
-        select: { id: true, title: true, createdAt: true },
-      }),
     ]);
-    const slugs = slugMap(all);
     const items = rows.map(({ modules, tags, instructor, ...c }) => ({
       ...c,
-      slug: slugs.get(c.id) ?? c.id,
+      slug: courseSlug(c),
       instructorName: instructor.name,
       tags: tags.map((t) => t.tag),
       moduleCount: modules.length,
@@ -87,22 +89,15 @@ export class PublicService {
    */
   async course(slug: string, idOrSlug: string) {
     const ws = await this.ws(slug);
-    const all = await this.prisma.course.findMany({
-      where: { workspaceId: ws.id },
-      select: { id: true, title: true, createdAt: true, published: true },
-    });
-    const slugs = slugMap(all);
-    const hit = all.find(
-      (c) =>
-        c.published &&
-        (c.id === idOrSlug || slugs.get(c.id) === idOrSlug.toLowerCase()),
-    );
-    if (!hit) throw new NotFoundException('Course not found');
-
-    const course = await this.prisma.course.findFirstOrThrow({
-      where: { id: hit.id, workspaceId: ws.id, published: true },
+    const course = await this.prisma.course.findFirst({
+      where: {
+        workspaceId: ws.id,
+        published: true,
+        ...byIdOrSlug(idOrSlug),
+      },
       select: {
         id: true,
+        slug: true,
         title: true,
         description: true,
         thumbnail: true,
@@ -128,6 +123,7 @@ export class PublicService {
                 isPreview: true,
                 content: true,
                 videoUrl: true,
+                media: mediaSelect,
               },
             },
           },
@@ -135,9 +131,10 @@ export class PublicService {
       },
     });
 
+    if (!course) throw new NotFoundException('Course not found');
     return {
       id: course.id,
-      slug: slugs.get(course.id) ?? course.id,
+      slug: courseSlug(course),
       title: course.title,
       description: course.description,
       thumbnail: course.thumbnail,
@@ -146,28 +143,38 @@ export class PublicService {
       instructor: course.instructor,
       tags: course.tags.map((t) => t.tag),
       organization: { name: ws.name, slug: ws.slug },
-      modules: course.modules.map((m) => ({
-        id: m.id,
-        title: m.title,
-        order: m.order,
-        lessons: m.lessons.map((l) => {
-          const isPreview = l.isPreview;
-          return {
-            id: l.id,
-            title: l.title,
-            type: l.type,
-            order: l.order,
-            isPreview,
-            ...(isPreview ? { content: l.content, videoUrl: l.videoUrl } : {}),
-          };
-        }),
-      })),
+      modules: await Promise.all(
+        course.modules.map(async (m) => ({
+          id: m.id,
+          title: m.title,
+          order: m.order,
+          lessons: await Promise.all(
+            m.lessons.map(async (l) => {
+              const isPreview = l.isPreview;
+              return {
+                id: l.id,
+                title: l.title,
+                type: l.type,
+                order: l.order,
+                isPreview,
+                ...(isPreview
+                  ? {
+                      content: l.content,
+                      videoUrl: l.videoUrl,
+                      media: await lessonMedia(this.storage, l.media),
+                    }
+                  : {}),
+              };
+            }),
+          ),
+        })),
+      ),
     };
   }
 
   async certificate(number: string) {
     const c = await this.prisma.certificate.findUnique({
-      where: { certificateNumber: number },
+      where: { certificateNumber: number.trim().toUpperCase() },
       select: {
         certificateNumber: true,
         issuedAt: true,
@@ -190,14 +197,5 @@ export class PublicService {
       issuedAt: c.issuedAt,
       expiresAt: c.expiresAt,
     };
-  }
-}
-
-function parseBranding(raw: string | null): Record<string, unknown> | null {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return null;
   }
 }

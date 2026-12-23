@@ -4,15 +4,19 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
-import { webUrl } from '../config/env';
+import { requireEmailVerification, webUrl } from '../config/env';
+import { escapeHtml } from '../mail/templates';
+import { JobsService } from '../jobs/jobs.service';
+import { ComplianceService } from '../compliance/compliance.service';
 import { sha256 } from '../auth/jwt-auth.guard';
 import type { AuthUser } from '../auth/auth.types';
-import { PageQueryDto, pageArgs, paged } from '../common/admin-pagination';
+import { PageQueryDto, pageArgs, envelope } from '../common/lms/page';
 import { MembersQueryDto } from './dto/audience.dto';
 
 export const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -36,12 +40,20 @@ const inviteView = (i: {
 });
 
 @Injectable()
-export class AudienceService {
+export class AudienceService implements OnModuleInit {
   private readonly logger = new Logger(AudienceService.name);
   constructor(
     private prisma: PrismaService,
     private mail: MailService,
+    private jobs: JobsService,
+    private compliance: ComplianceService,
   ) {}
+
+  onModuleInit() {
+    this.jobs.register('mail.invite', {
+      run: (p: { inviteId: string }) => this.deliverInvite(p.inviteId),
+    });
+  }
 
   async getMembers(workspaceId: string, q: MembersQueryDto) {
     const { page, pageSize, skip, take } = pageArgs(q);
@@ -88,7 +100,7 @@ export class AudienceService {
       joinedAt: m.createdAt,
       user: { ...m.user, courseCount: byUser.get(m.userId) ?? 0 },
     }));
-    return paged(items, total, page, pageSize);
+    return envelope(items, total, page, pageSize);
   }
 
   /** ADMIN may invite any role; INSTRUCTOR may only invite STUDENT. */
@@ -125,8 +137,106 @@ export class AudienceService {
     }
   }
 
+  /** Optional policy (REQUIRE_EMAIL_VERIFICATION): only confirmed addresses may cause email to other people. */
+  private async assertMayInvite(actor: AuthUser) {
+    if (!requireEmailVerification()) return;
+    const u = await this.prisma.user.findUniqueOrThrow({
+      where: { id: actor.id },
+      select: { emailVerifiedAt: true },
+    });
+    if (!u.emailVerifiedAt)
+      throw new ForbiddenException(
+        'Confirm your email address before inviting other people',
+      );
+  }
+
+  /**
+   * Invites up to 200 people at once. People who already belong to the workspace are enrolled in the chosen
+   * courses directly by the caller, so they are only reported here. Emails go out in the background.
+   */
+  async inviteMany(
+    actor: AuthUser,
+    emails: string[],
+    role: Role = 'STUDENT',
+    courseIds: string[] = [],
+  ) {
+    this.assertCanGrant(actor, role);
+    await this.assertMayInvite(actor);
+    const workspaceId = actor.workspaceId;
+    const unique = [...new Set(courseIds)];
+    const found = await this.prisma.course.count({
+      where: { id: { in: unique }, workspaceId },
+    });
+    if (found !== unique.length)
+      throw new NotFoundException('Course not found');
+    const [members, pending] = await Promise.all([
+      this.prisma.workspaceMember.findMany({
+        where: { workspaceId, user: { email: { in: emails } } },
+        select: { user: { select: { email: true } } },
+      }),
+      this.prisma.workspaceInvite.findMany({
+        where: { workspaceId, email: { in: emails }, status: 'PENDING' },
+      }),
+    ]);
+    for (const p of pending) this.assertCanGrant(actor, p.role);
+    const alreadyMembers = members.map((m) => m.user.email);
+    const skip = new Set(alreadyMembers);
+    const open = new Map(pending.map((p) => [p.email, p]));
+    const targets = emails.filter((e) => !skip.has(e));
+    await this.prisma.$transaction(
+      async (tx) => {
+        for (const email of targets) {
+          const data = {
+            role,
+            // Replaced when the email is sent; until then no valid link exists.
+            token: sha256(randomBytes(32).toString('hex')),
+            expiresAt: new Date(Date.now() + INVITE_TTL_MS),
+            courseIds: unique,
+          };
+          const existing = open.get(email);
+          const invite = existing
+            ? await tx.workspaceInvite.update({
+                where: { id: existing.id },
+                data,
+              })
+            : await tx.workspaceInvite.create({
+                data: { workspaceId, email, status: 'PENDING', ...data },
+              });
+          await this.jobs.enqueue(
+            'mail.invite',
+            { inviteId: invite.id },
+            { tx },
+          );
+        }
+      },
+      { timeout: 30_000 },
+    );
+    return { queued: targets.length, alreadyMembers };
+  }
+
+  private async deliverInvite(inviteId: string) {
+    const rawToken = randomBytes(32).toString('hex');
+    const { count } = await this.prisma.workspaceInvite.updateMany({
+      where: { id: inviteId, status: 'PENDING' },
+      data: { token: sha256(rawToken) },
+    });
+    if (!count) return; // revoked or accepted in the meantime
+    const invite = await this.prisma.workspaceInvite.findUniqueOrThrow({
+      where: { id: inviteId },
+    });
+    const { emailSent } = await this.sendInvite(
+      invite.workspaceId,
+      invite.email,
+      invite.role,
+      rawToken,
+    );
+    if (!emailSent)
+      throw new Error('The mail server did not accept the message');
+  }
+
   async inviteMember(actor: AuthUser, email: string, role: Role = 'STUDENT') {
     this.assertCanGrant(actor, role);
+    await this.assertMayInvite(actor);
     const workspaceId = actor.workspaceId;
     const existingMember = await this.prisma.workspaceMember.findFirst({
       where: { workspaceId, user: { email } },
@@ -206,7 +316,7 @@ export class AudienceService {
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       }),
     ]);
-    return paged(rows.map(inviteView), total, page, pageSize);
+    return envelope(rows.map(inviteView), total, page, pageSize);
   }
 
   async revokeInvite(actor: AuthUser, inviteId: string) {
@@ -239,7 +349,7 @@ export class AudienceService {
     const [course, member] = await Promise.all([
       this.prisma.course.findFirst({
         where: { id: courseId, workspaceId },
-        select: { id: true },
+        select: { id: true, type: true },
       }),
       this.prisma.workspaceMember.findUnique({
         where: { userId_workspaceId: { userId, workspaceId } },
@@ -247,6 +357,11 @@ export class AudienceService {
     ]);
     if (!course || !member)
       throw new NotFoundException('Course or member not found');
+    if (course.type === 'COMPLIANCE') {
+      // A compliance course is redone as a new cycle, otherwise finishing it again would not be recorded.
+      await this.compliance.resetCompliance(workspaceId, courseId, userId);
+      return { success: true, message: 'Student progress has been reset' };
+    }
     await this.prisma.$transaction([
       this.prisma.progress.deleteMany({
         where: { userId, lesson: { module: { courseId } } },
@@ -323,14 +438,4 @@ export class AudienceService {
       return { success: true };
     });
   }
-}
-
-function escapeHtml(s: string) {
-  return s.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        c
-      ]!,
-  );
 }

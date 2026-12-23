@@ -2,51 +2,50 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
-  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
-import { MailService } from '../mail/mail.service';
-import { webUrl } from '../config/env';
+import { JobsService, Tx } from '../jobs/jobs.service';
+import { EventsService } from '../events/events.service';
+import { freeWorkspaceSlug } from '../workspaces/workspace-slug';
 import { sha256 } from './jwt-auth.guard';
 import { PASSWORD_RE } from './dto/auth.dto';
 
 const BCRYPT_COST = 12;
 const REFRESH_TTL_MS = 30 * 24 * 3600 * 1000;
-const RESET_TTL_MS = 60 * 60 * 1000;
+/**
+ * Two tabs, or a retried request, can present the same token at nearly the same time. Within this window a
+ * token that was just rotated still works while its session is alive; after it, reuse is treated as theft.
+ */
+export const REFRESH_GRACE_MS = 30_000;
 // Compared against when the user does not exist, so login timing doesn't reveal account existence.
 const DUMMY_HASH = bcrypt.hashSync('dummy-password-for-timing', BCRYPT_COST);
 
+type TokenUser = {
+  id: string;
+  email: string;
+  name: string | null;
+  emailVerifiedAt: Date | null;
+};
+
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
   constructor(
     private prisma: PrismaService,
     private jwt: JwtService,
-    private mail: MailService,
+    private jobs: JobsService,
+    private events: EventsService,
   ) {}
 
   // ---------- helpers ----------
-  private async uniqueSlug(base: string): Promise<string> {
-    const root =
-      base
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40) || 'workspace';
-    for (let i = 0; i < 6; i++) {
-      const slug = i === 0 ? root : `${root}-${randomBytes(2).toString('hex')}`;
-      if (!(await this.prisma.workspace.findUnique({ where: { slug } })))
-        return slug;
-    }
-    return `${root}-${randomBytes(6).toString('hex')}`;
-  }
-
-  private async memberships(userId: string) {
-    const rows = await this.prisma.workspaceMember.findMany({
+  private async memberships(
+    userId: string,
+    db: Tx | PrismaService = this.prisma,
+  ) {
+    const rows = await db.workspaceMember.findMany({
       where: { userId },
       include: { workspace: { select: { id: true, name: true, slug: true } } },
       orderBy: { createdAt: 'asc' },
@@ -59,47 +58,61 @@ export class AuthService {
     }));
   }
 
+  /**
+   * Issues an access and refresh token. With `replaces`, the new refresh token takes over from those rows
+   * within the same session.
+   */
   private async issueTokens(
-    user: { id: string; email: string; name: string | null },
+    db: Tx | PrismaService,
+    user: TokenUser,
     workspaceId: string,
-    familyId?: string,
-    ua?: string,
+    opts: { sessionId?: string; ua?: string; replaces?: { id?: string } } = {},
   ) {
+    const sessionId = opts.sessionId ?? randomBytes(12).toString('hex');
     const accessToken = await this.jwt.signAsync({
       sub: user.id,
       wid: workspaceId,
+      sid: sessionId,
     });
     const refreshToken = randomBytes(48).toString('base64url');
-    const fam = familyId ?? randomBytes(12).toString('hex');
-    const row = await this.prisma.refreshToken.create({
+    const row = await db.refreshToken.create({
       data: {
         userId: user.id,
+        workspaceId,
         tokenHash: sha256(refreshToken),
-        familyId: fam,
+        familyId: sessionId,
         expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
-        userAgent: ua?.slice(0, 255),
+        userAgent: opts.ua?.slice(0, 255),
       },
     });
-    const memberships = await this.memberships(user.id);
+    if (opts.replaces)
+      await db.refreshToken.updateMany({
+        where: {
+          ...opts.replaces,
+          familyId: sessionId,
+          userId: user.id,
+          id: opts.replaces.id ?? { not: row.id },
+          revokedAt: null,
+        },
+        data: { revokedAt: new Date(), replacedById: row.id },
+      });
+    const memberships = await this.memberships(user.id, db);
     const active = memberships.find((m) => m.workspaceId === workspaceId);
     const exp = this.jwt.decode<{ exp?: number } | null>(accessToken)?.exp;
     return {
       accessToken,
       refreshToken,
       expiresIn: exp ? exp - Math.floor(Date.now() / 1000) : 900,
-      user: { id: user.id, email: user.email, name: user.name },
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        emailVerified: user.emailVerifiedAt !== null,
+      },
       workspaceId,
       role: active?.role,
       workspaces: memberships,
-      _refreshId: row.id,
     };
-  }
-  private strip<T extends { _refreshId?: string }>(
-    t: T,
-  ): Omit<T, '_refreshId'> {
-    const rest: Record<string, unknown> = { ...t };
-    delete rest._refreshId;
-    return rest as Omit<T, '_refreshId'>;
   }
 
   // ---------- signup / login ----------
@@ -116,7 +129,8 @@ export class AuthService {
       throw new ConflictException('An account with this email already exists');
     }
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_COST);
-    const slug = await this.uniqueSlug(
+    const slug = await freeWorkspaceSlug(
+      this.prisma,
       dto.workspaceName || dto.email.split('@')[0],
     );
     const { user, workspace } = await this.prisma.$transaction(async (tx) => {
@@ -129,11 +143,10 @@ export class AuthService {
       await tx.workspaceMember.create({
         data: { userId: user.id, workspaceId: workspace.id, role: 'ADMIN' },
       });
+      await this.jobs.enqueue('mail.verify_email', { userId: user.id }, { tx });
       return { user, workspace };
     });
-    return this.strip(
-      await this.issueTokens(user, workspace.id, undefined, ua),
-    );
+    return this.issueTokens(this.prisma, user, workspace.id, { ua });
   }
 
   async login(
@@ -157,40 +170,56 @@ export class AuthService {
       : memberships[0];
     if (!chosen)
       throw new UnauthorizedException('You are not a member of that workspace');
-    return this.strip(
-      await this.issueTokens(user, chosen.workspaceId, undefined, ua),
-    );
+    return this.issueTokens(this.prisma, user, chosen.workspaceId, { ua });
   }
 
   // ---------- refresh / logout / switch ----------
   async refresh(refreshToken: string, ua?: string) {
-    const row = await this.prisma.refreshToken.findUnique({
-      where: { tokenHash: sha256(refreshToken) },
-      include: { user: true },
-    });
-    if (!row) throw new UnauthorizedException('Invalid refresh token');
-    if (row.revokedAt) {
-      // Reuse of a rotated token => assume theft, revoke the whole family.
-      await this.prisma.refreshToken.updateMany({
-        where: { familyId: row.familyId, revokedAt: null },
-        data: { revokedAt: new Date() },
+    const tokenHash = sha256(refreshToken);
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Requests presenting the same token queue here, so exactly one of them rotates it.
+      await tx.$queryRaw`SELECT "id" FROM "RefreshToken" WHERE "tokenHash" = ${tokenHash} FOR UPDATE`;
+      const row = await tx.refreshToken.findUnique({
+        where: { tokenHash },
+        include: { user: true },
       });
-      throw new UnauthorizedException('Refresh token reuse detected');
-    }
-    if (row.expiresAt < new Date())
-      throw new UnauthorizedException('Refresh token expired');
+      if (!row) return { error: 'Invalid refresh token' };
+      if (row.revokedAt) {
+        const justRotated =
+          row.replacedById !== null &&
+          row.revokedAt.getTime() > Date.now() - REFRESH_GRACE_MS;
+        const alive =
+          justRotated &&
+          (await tx.refreshToken.count({
+            where: { familyId: row.familyId, revokedAt: null },
+          })) > 0;
+        if (!alive) {
+          // Reuse of a rotated token => assume theft, end the whole session.
+          await tx.refreshToken.updateMany({
+            where: { familyId: row.familyId, revokedAt: null },
+            data: { revokedAt: new Date() },
+          });
+          return { error: 'Refresh token reuse detected' };
+        }
+      }
+      if (row.expiresAt < new Date()) return { error: 'Refresh token expired' };
 
-    const memberships = await this.memberships(row.userId);
-    // Keep the workspace the client last used if still valid: encoded by re-issuing for first membership otherwise.
-    const wid = memberships[0]?.workspaceId;
-    if (!wid)
-      throw new UnauthorizedException('Account has no workspace access');
-    const next = await this.issueTokens(row.user, wid, row.familyId, ua);
-    await this.prisma.refreshToken.update({
-      where: { id: row.id },
-      data: { revokedAt: new Date(), replacedById: next._refreshId },
+      const memberships = await this.memberships(row.userId, tx);
+      const active =
+        memberships.find((m) => m.workspaceId === row.workspaceId) ??
+        memberships[0]; // access to the previous workspace was removed
+      if (!active) return { error: 'Account has no workspace access' };
+      return {
+        tokens: await this.issueTokens(tx, row.user, active.workspaceId, {
+          sessionId: row.familyId,
+          ua,
+          replaces: { id: row.id },
+        }),
+      };
     });
-    return this.strip(next);
+    // Thrown outside the transaction: revoking a stolen session must not be rolled back.
+    if (!result.tokens) throw new UnauthorizedException(result.error);
+    return result.tokens;
   }
 
   async logout(refreshToken: string) {
@@ -205,7 +234,12 @@ export class AuthService {
     return { success: true };
   }
 
-  async switchWorkspace(userId: string, workspaceId: string, ua?: string) {
+  async switchWorkspace(
+    userId: string,
+    workspaceId: string,
+    sessionId?: string,
+    ua?: string,
+  ) {
     const member = await this.prisma.workspaceMember.findUnique({
       where: { userId_workspaceId: { userId, workspaceId } },
     });
@@ -214,78 +248,163 @@ export class AuthService {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
     });
-    return this.strip(await this.issueTokens(user, workspaceId, undefined, ua));
+    return this.prisma.$transaction(async (tx) => {
+      // Continue the current session if it is still alive; a signed-out one must not be revived.
+      const alive =
+        sessionId !== undefined &&
+        (await tx.refreshToken.count({
+          where: { familyId: sessionId, userId, revokedAt: null },
+        })) > 0;
+      if (sessionId !== undefined && !alive)
+        throw new UnauthorizedException('This session has ended');
+      return this.issueTokens(tx, user, workspaceId, {
+        ua,
+        ...(alive ? { sessionId, replaces: {} } : {}),
+      });
+    });
   }
 
   async me(userId: string, workspaceId: string) {
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: userId },
-      select: { id: true, email: true, name: true, image: true },
-    });
+    const { emailVerifiedAt, ...user } =
+      await this.prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          image: true,
+          emailVerifiedAt: true,
+        },
+      });
     const workspaces = await this.memberships(userId);
     return {
-      user,
+      user: { ...user, emailVerified: emailVerifiedAt !== null },
       workspaceId,
       role: workspaces.find((w) => w.workspaceId === workspaceId)?.role,
       workspaces,
     };
   }
 
-  // ---------- password reset ----------
+  // ---------- password reset / change ----------
+  /**
+   * The lookup and the email happen in a background job, so neither the answer nor its timing tells the
+   * caller whether the account exists.
+   */
   async forgotPassword(email: string) {
-    const generic = {
+    await this.jobs.enqueue('mail.password_reset', { email });
+    return {
       message:
         'If an account exists for that email, a reset link has been sent.',
     };
-    const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user) return generic;
-    const token = randomBytes(32).toString('base64url');
-    await this.prisma.passwordResetToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: sha256(token),
-        expiresAt: new Date(Date.now() + RESET_TTL_MS),
-      },
-    });
-    const link = `${webUrl()}/reset-password?token=${token}`;
-    try {
-      await this.mail.send({
-        to: user.email,
-        subject: 'Reset your GurukulX password',
-        text: `Use this link to reset your password (valid for 1 hour): ${link}\n\nIf you did not request this, ignore this email.`,
-        html: `<p>Use the link below to reset your password (valid for 1 hour).</p><p><a href="${link}">Reset password</a></p><p>If you did not request this, ignore this email.</p>`,
-      });
-    } catch (e) {
-      // Do not reveal account existence or delivery state to the caller; log for operators.
-      this.logger.error(
-        `Password reset email to user ${user.id} failed: ${(e as Error).message}`,
-      );
-    }
-    return generic;
   }
 
   async resetPassword(token: string, newPassword: string) {
+    const invalid = () =>
+      new BadRequestException('Reset link is invalid or has expired');
     const row = await this.prisma.passwordResetToken.findUnique({
       where: { tokenHash: sha256(token) },
     });
-    if (!row || row.usedAt || row.expiresAt < new Date())
-      throw new BadRequestException('Reset link is invalid or has expired');
+    if (!row || row.usedAt || row.expiresAt < new Date()) throw invalid();
     const passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
-    await this.prisma.$transaction([
-      this.prisma.user.update({
+    await this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const { count } = await tx.passwordResetToken.updateMany({
+        where: { id: row.id, usedAt: null },
+        data: { usedAt: now },
+      });
+      if (!count) throw invalid(); // used by a concurrent request
+      await tx.passwordResetToken.updateMany({
+        where: { userId: row.userId, usedAt: null },
+        data: { usedAt: now },
+      });
+      const user = await tx.user.update({
         where: { id: row.userId },
         data: { passwordHash },
+      });
+      // The link was received at this address, which is what verification proves.
+      if (!user.emailVerifiedAt)
+        await tx.user.update({
+          where: { id: user.id },
+          data: { emailVerifiedAt: now },
+        });
+      await tx.refreshToken.updateMany({
+        where: { userId: row.userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+    });
+    return { message: 'Password reset successfully. You may now log in.' };
+  }
+
+  /** Changes the password of a signed-in user and ends their other sessions. */
+  async changePassword(
+    userId: string,
+    sessionId: string | undefined,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+    });
+    if (
+      !user.passwordHash ||
+      !(await bcrypt.compare(currentPassword, user.passwordHash))
+    )
+      throw new BadRequestException('Your current password is incorrect');
+    if (currentPassword === newPassword)
+      throw new BadRequestException('Choose a password you are not using now');
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash },
       }),
-      this.prisma.passwordResetToken.update({
-        where: { id: row.id },
-        data: { usedAt: new Date() },
+      this.prisma.passwordResetToken.updateMany({
+        where: { userId, usedAt: null },
+        data: { usedAt: now },
       }),
       this.prisma.refreshToken.updateMany({
-        where: { userId: row.userId, revokedAt: null },
-        data: { revokedAt: new Date() },
+        where: {
+          userId,
+          revokedAt: null,
+          ...(sessionId ? { familyId: { not: sessionId } } : {}),
+        },
+        data: { revokedAt: now },
       }),
     ]);
-    return { message: 'Password reset successfully. You may now log in.' };
+    return { success: true };
+  }
+
+  // ---------- email verification ----------
+  async verifyEmail(token: string) {
+    const row = await this.prisma.emailVerificationToken.findUnique({
+      where: { tokenHash: sha256(token) },
+      include: { user: { select: { email: true, emailVerifiedAt: true } } },
+    });
+    // Opening the same link twice is normal (mail scanners, double clicks) and not an error.
+    if (row?.usedAt && row.user.emailVerifiedAt && row.user.email === row.email)
+      return { verified: true };
+    if (
+      !row ||
+      row.usedAt ||
+      row.expiresAt < new Date() ||
+      row.user.email !== row.email
+    )
+      throw new BadRequestException(
+        'Verification link is invalid or has expired',
+      );
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.emailVerificationToken.updateMany({
+        where: { userId: row.userId, usedAt: null },
+        data: { usedAt: now },
+      }),
+      this.prisma.user.updateMany({
+        where: { id: row.userId, email: row.email, emailVerifiedAt: null },
+        data: { emailVerifiedAt: now },
+      }),
+    ]);
+    return { verified: true };
   }
 
   // ---------- invitations ----------
@@ -294,6 +413,8 @@ export class AuthService {
     dto: { token: string; name?: string; password: string },
     ua?: string,
   ) {
+    const invalid = () =>
+      new BadRequestException('Invitation is invalid or has expired');
     const invite = await this.prisma.workspaceInvite.findUnique({
       where: { token: sha256(dto.token) },
     });
@@ -302,15 +423,15 @@ export class AuthService {
       invite.status !== 'PENDING' ||
       invite.expiresAt < new Date()
     ) {
-      throw new BadRequestException('Invitation is invalid or has expired');
+      throw invalid();
     }
-    let user = await this.prisma.user.findUnique({
-      where: { email: invite.email.toLowerCase() },
-    });
-    if (user) {
+    const email = invite.email.toLowerCase();
+    const existing = await this.prisma.user.findUnique({ where: { email } });
+    let passwordHash = '';
+    if (existing) {
       if (
-        !user.passwordHash ||
-        !(await bcrypt.compare(dto.password, user.passwordHash))
+        !existing.passwordHash ||
+        !(await bcrypt.compare(dto.password, existing.passwordHash))
       ) {
         throw new UnauthorizedException(
           'Invalid password for the invited account',
@@ -321,36 +442,62 @@ export class AuthService {
         throw new BadRequestException(
           'Password must be 8-128 characters with at least one uppercase letter and one number',
         );
-      user = await this.prisma.user.create({
-        data: {
-          email: invite.email.toLowerCase(),
-          name: dto.name || invite.email.split('@')[0],
-          passwordHash: await bcrypt.hash(dto.password, BCRYPT_COST),
-        },
-      });
+      passwordHash = await bcrypt.hash(dto.password, BCRYPT_COST);
     }
-    await this.prisma.$transaction([
-      this.prisma.workspaceMember.upsert({
-        where: {
-          userId_workspaceId: {
-            userId: user.id,
-            workspaceId: invite.workspaceId,
-          },
-        },
-        update: {},
-        create: {
-          userId: user.id,
-          workspaceId: invite.workspaceId,
-          role: invite.role,
-        },
-      }),
-      this.prisma.workspaceInvite.update({
-        where: { id: invite.id },
+    const user = await this.prisma.$transaction(async (tx) => {
+      // Claim the invitation first: a revoked or already used one must not create anything.
+      const { count } = await tx.workspaceInvite.updateMany({
+        where: { id: invite.id, status: 'PENDING', token: invite.token },
         data: { status: 'ACCEPTED' },
-      }),
-    ]);
-    return this.strip(
-      await this.issueTokens(user, invite.workspaceId, undefined, ua),
-    );
+      });
+      if (!count) throw invalid();
+      const now = new Date();
+      const user = existing
+        ? await tx.user.update({
+            where: { id: existing.id },
+            data: { emailVerifiedAt: existing.emailVerifiedAt ?? now },
+          })
+        : await tx.user.create({
+            data: {
+              email,
+              name: dto.name?.trim() || email.split('@')[0],
+              passwordHash,
+              emailVerifiedAt: now, // the invitation was delivered to this address
+            },
+          });
+      const key = { userId: user.id, workspaceId: invite.workspaceId };
+      const member = await tx.workspaceMember.findUnique({
+        where: { userId_workspaceId: key },
+      });
+      if (!member) {
+        await tx.workspaceMember.create({
+          data: { ...key, role: invite.role },
+        });
+        await this.events.record(tx, { type: 'member.joined', ...key });
+      }
+      const courses = invite.courseIds.length
+        ? await tx.course.findMany({
+            where: {
+              id: { in: invite.courseIds },
+              workspaceId: invite.workspaceId,
+              published: true,
+              enrollments: { none: { userId: user.id } },
+            },
+            select: { id: true },
+          })
+        : [];
+      for (const c of courses) {
+        await tx.enrollment.create({
+          data: { userId: user.id, courseId: c.id },
+        });
+        await this.events.record(tx, {
+          type: 'enrollment.created',
+          ...key,
+          courseId: c.id,
+        });
+      }
+      return user;
+    });
+    return this.issueTokens(this.prisma, user, invite.workspaceId, { ua });
   }
 }

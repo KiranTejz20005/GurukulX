@@ -1,9 +1,11 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
   PayloadTooLargeException,
   ServiceUnavailableException,
   UnsupportedMediaTypeException,
@@ -11,6 +13,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { JobsService } from '../jobs/jobs.service';
 import { StorageService } from '../storage/storage.service';
 import {
   ALLOWED_MIME_TYPES,
@@ -60,13 +63,24 @@ export function typeBucket(
 }
 
 @Injectable()
-export class MediaService {
+export class MediaService implements OnModuleInit {
   private readonly logger = new Logger(MediaService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly jobs: JobsService,
   ) {}
+
+  onModuleInit() {
+    // Files of a deleted workspace: their rows are gone, so only the keys are known.
+    this.jobs.register('storage.delete', {
+      run: async (p: { keys: string[] }) => {
+        if (!this.storage.isConfigured()) return;
+        for (const key of p.keys) await this.storage.delete(key);
+      },
+    });
+  }
 
   private requireStorage() {
     if (!this.storage.isConfigured()) {
@@ -380,6 +394,15 @@ export class MediaService {
       where: { id, workspaceId },
     });
     if (!row) throw new NotFoundException('Media item not found');
+    const used = await this.prisma.lesson.findMany({
+      where: { mediaId: id },
+      select: { title: true },
+      take: 3,
+    });
+    if (used.length)
+      throw new ConflictException(
+        `This file is used by ${used.map((l) => `"${l.title}"`).join(', ')}. Remove it from the lesson first.`,
+      );
     if (row.storageKey) {
       try {
         this.requireStorage();

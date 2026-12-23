@@ -1,37 +1,42 @@
 import { Controller, Delete, Get, Param, Patch, Query } from '@nestjs/common';
-import { Roles, WorkspaceId } from '../auth/decorators';
+import { CurrentUser, Roles } from '../auth/decorators';
+import type { AuthUser } from '../auth/auth.types';
 import { NotificationsService } from './notifications.service';
 import { NotificationsQueryDto } from './dto/notifications.dto';
 
+/** Everyone sees their own notifications; staff also see the ones shared with the workspace's staff. */
 @Controller('notifications')
-@Roles('INSTRUCTOR')
 export class NotificationsController {
   constructor(private readonly notifications: NotificationsService) {}
 
-  @Get() list(@WorkspaceId() ws: string, @Query() q: NotificationsQueryDto) {
-    return this.notifications.findAll(ws, q);
+  @Get()
+  list(@CurrentUser() user: AuthUser, @Query() q: NotificationsQueryDto) {
+    return this.notifications.findAll(user, q);
   }
 
-  @Get('unread-count') unread(@WorkspaceId() ws: string) {
-    return this.notifications.unreadCount(ws);
+  @Get('unread-count')
+  unread(@CurrentUser() user: AuthUser) {
+    return this.notifications.unreadCount(user);
   }
 
-  @Patch('mark-all-read') markAll(@WorkspaceId() ws: string) {
-    return this.notifications.markAllRead(ws);
+  @Patch('mark-all-read')
+  markAll(@CurrentUser() user: AuthUser) {
+    return this.notifications.markAllRead(user);
   }
 
-  @Patch(':id/read') markOne(
-    @WorkspaceId() ws: string,
-    @Param('id') id: string,
-  ) {
-    return this.notifications.markOneRead(ws, id);
+  @Patch(':id/read')
+  markOne(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.notifications.markOneRead(user, id);
   }
 
-  @Delete('clear-all') @Roles('ADMIN') clearAll(@WorkspaceId() ws: string) {
-    return this.notifications.clearAll(ws);
+  @Delete('clear-all')
+  @Roles('ADMIN')
+  clearAll(@CurrentUser() user: AuthUser) {
+    return this.notifications.clearAll(user);
   }
 
-  @Delete(':id') deleteOne(@WorkspaceId() ws: string, @Param('id') id: string) {
-    return this.notifications.deleteOne(ws, id);
+  @Delete(':id')
+  deleteOne(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.notifications.deleteOne(user, id);
   }
 }

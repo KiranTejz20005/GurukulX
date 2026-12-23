@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -15,6 +16,7 @@ import {
 import { UpdateLessonDto } from './dto/update-lesson.dto';
 import { isStaff } from '../common/lms/roles';
 import { parseQuestions } from '../common/lms/quiz';
+import { syncCourseProgress } from '../common/lms/progress';
 
 const outlineLesson = {
   id: true,
@@ -24,6 +26,12 @@ const outlineLesson = {
   order: true,
   isPublished: true,
 } as const;
+const staffInclude = {
+  quiz: true,
+  assignment: true,
+  media: { select: { id: true, filename: true, mimeType: true } },
+} as const;
+
 type Tx = Prisma.TransactionClient;
 
 @Injectable()
@@ -48,6 +56,23 @@ export class LessonsService {
     });
     if (!m) throw new NotFoundException('Module not found');
     return m;
+  }
+
+  /** A lesson can only show a finished upload of its own workspace. */
+  private async assertMedia(
+    tx: Tx,
+    user: AuthUser,
+    mediaId: string | null | undefined,
+    type: string,
+  ) {
+    if (!mediaId) return;
+    const m = await tx.media.findFirst({
+      where: { id: mediaId, workspaceId: user.workspaceId, status: 'READY' },
+      select: { mimeType: true },
+    });
+    if (!m) throw new NotFoundException('Media item not found');
+    if (type === 'VIDEO' && !m.mimeType.startsWith('video/'))
+      throw new BadRequestException('A video lesson needs a video file');
   }
 
   private buildQuiz(dto: QuizDto) {
@@ -118,15 +143,17 @@ export class LessonsService {
     const quiz = dto.quiz ? this.buildQuiz(dto.quiz) : undefined;
 
     const id = await this.prisma.$transaction(async (tx) => {
-      await this.module(user, moduleId, tx);
+      const { courseId } = await this.module(user, moduleId, tx);
+      await this.assertMedia(tx, user, dto.mediaId, type);
       const count = await tx.lesson.count({ where: { moduleId } });
       const lesson = await tx.lesson.create({
         data: {
           moduleId,
-          title: dto.title.trim(),
+          title: dto.title,
           type,
           content: dto.content,
           videoUrl: dto.videoUrl,
+          mediaId: dto.mediaId,
           isPublished: dto.isPublished ?? false,
           isPreview: dto.isPreview ?? false,
           order: count,
@@ -145,6 +172,7 @@ export class LessonsService {
             : {}),
         },
       });
+      if (lesson.isPublished) await syncCourseProgress(tx, courseId);
       return lesson.id;
     });
     return this.findOne(user, moduleId, id);
@@ -156,7 +184,7 @@ export class LessonsService {
       const rows = await this.prisma.lesson.findMany({
         where: { moduleId },
         orderBy: { order: 'asc' },
-        include: { quiz: true, assignment: true },
+        include: staffInclude,
       });
       return rows.map((l) => this.staffView(l));
     }
@@ -172,7 +200,7 @@ export class LessonsService {
     if (isStaff(user)) {
       const l = await this.prisma.lesson.findFirst({
         where: { id, moduleId },
-        include: { quiz: true, assignment: true },
+        include: staffInclude,
       });
       if (!l) throw new NotFoundException('Lesson not found');
       return this.staffView(l);
@@ -191,11 +219,25 @@ export class LessonsService {
     id: string,
     dto: UpdateLessonDto,
   ) {
-    const { quiz, assignment, ...fields } = dto;
+    const { quiz, assignment, revision, ...fields } = dto;
+    // Publishing does not touch the content, so it never clashes with someone who is editing.
+    const changesContent =
+      Boolean(quiz ?? assignment) ||
+      Object.entries(fields).some(
+        ([k, v]) => k !== 'isPublished' && v !== undefined,
+      );
     await this.prisma.$transaction(async (tx) => {
-      await this.module(user, moduleId, tx);
+      const { courseId } = await this.module(user, moduleId, tx);
+      // Before reading: this locks the lesson, so of two simultaneous saves the second sees the first.
+      const current =
+        !changesContent ||
+        (await this.nextRevision(tx, id, moduleId, revision));
       const existing = await tx.lesson.findFirst({ where: { id, moduleId } });
       if (!existing) throw new NotFoundException('Lesson not found');
+      if (!current)
+        throw new ConflictException(
+          'Someone else changed this lesson after you opened it. Nothing was saved.',
+        );
       const type = fields.type ?? existing.type;
       if (quiz && type !== 'QUIZ')
         throw new BadRequestException('quiz is only allowed on QUIZ lessons');
@@ -203,13 +245,16 @@ export class LessonsService {
         throw new BadRequestException(
           'assignment is only allowed on ASSIGNMENT lessons',
         );
-      await tx.lesson.update({
-        where: { id },
-        data: {
-          ...fields,
-          ...(fields.title ? { title: fields.title.trim() } : {}),
-        },
-      });
+      if (fields.mediaId !== undefined || fields.type !== undefined)
+        await this.assertMedia(
+          tx,
+          user,
+          fields.mediaId === undefined ? existing.mediaId : fields.mediaId,
+          type,
+        );
+      const updated = await tx.lesson.update({ where: { id }, data: fields });
+      if (updated.isPublished !== existing.isPublished)
+        await syncCourseProgress(tx, courseId);
       if (quiz) {
         const q = this.buildQuiz(quiz);
         await tx.quiz.upsert({
@@ -223,11 +268,25 @@ export class LessonsService {
     return this.findOne(user, moduleId, id);
   }
 
+  /** Counts a content change. False when the lesson is missing or no longer at the expected revision. */
+  private async nextRevision(
+    tx: Tx,
+    id: string,
+    moduleId: string,
+    expected?: number,
+  ) {
+    const { count } = await tx.lesson.updateMany({
+      where: { id, moduleId, revision: expected },
+      data: { revision: { increment: 1 } },
+    });
+    return count > 0;
+  }
+
   private upsertAssignment(tx: Tx, lessonId: string, a: AssignmentDto) {
-    const data = {
-      prompt: a.prompt,
-      dueDate: a.dueDate ? new Date(a.dueDate) : null,
-    };
+    // An omitted due date leaves the current one alone; `null` removes it.
+    const dueDate =
+      a.dueDate === undefined ? undefined : a.dueDate && new Date(a.dueDate);
+    const data = { prompt: a.prompt, dueDate };
     return tx.assignment.upsert({
       where: { lessonId },
       create: { lessonId, ...data },
@@ -243,6 +302,7 @@ export class LessonsService {
       if (!l) throw new NotFoundException('Lesson not found');
       if (l.type !== 'QUIZ')
         throw new BadRequestException('Lesson is not of type QUIZ');
+      await this.nextRevision(tx, id, moduleId);
       await tx.quiz.upsert({
         where: { lessonId: id },
         create: { lessonId: id, ...q },
@@ -264,6 +324,7 @@ export class LessonsService {
       if (!l) throw new NotFoundException('Lesson not found');
       if (l.type !== 'ASSIGNMENT')
         throw new BadRequestException('Lesson is not of type ASSIGNMENT');
+      await this.nextRevision(tx, id, moduleId);
       await this.upsertAssignment(tx, id, dto);
     });
     return this.findOne(user, moduleId, id);
@@ -310,7 +371,7 @@ export class LessonsService {
 
   async remove(user: AuthUser, moduleId: string, id: string) {
     await this.prisma.$transaction(async (tx) => {
-      await this.module(user, moduleId, tx);
+      const { courseId } = await this.module(user, moduleId, tx);
       const { count } = await tx.lesson.deleteMany({ where: { id, moduleId } });
       if (!count) throw new NotFoundException('Lesson not found');
       const ids = (
@@ -321,6 +382,7 @@ export class LessonsService {
         })
       ).map((l) => l.id);
       await this.writeOrder(tx, ids);
+      await syncCourseProgress(tx, courseId);
     });
     return { id, deleted: true };
   }

@@ -11,8 +11,10 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import { Trim } from '../../common/text';
 
 export class CreateCourseDto {
+  @Trim()
   @IsString()
   @MinLength(1)
   @MaxLength(200)

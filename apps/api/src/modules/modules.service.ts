@@ -9,6 +9,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { CreateModuleDto } from './dto/create-module.dto';
 import { UpdateModuleDto } from './dto/update-module.dto';
 import { isStaff } from '../common/lms/roles';
+import { syncCourseProgress } from '../common/lms/progress';
 
 const outlineLesson = {
   id: true,
@@ -46,7 +47,11 @@ export class ModulesService {
       lessons: isStaff(user)
         ? {
             orderBy: { order: 'asc' as const },
-            include: { quiz: true, assignment: true },
+            include: {
+              quiz: true,
+              assignment: true,
+              media: { select: { id: true, filename: true, mimeType: true } },
+            },
           }
         : {
             where: { isPublished: true },
@@ -65,7 +70,7 @@ export class ModulesService {
         select: { id: true },
       });
       const created = await tx.module.create({
-        data: { courseId, title: dto.title.trim(), order: siblings.length },
+        data: { courseId, title: dto.title, order: siblings.length },
       });
       const ids = siblings.map((s) => s.id);
       const at = Math.min(dto.order ?? ids.length, ids.length);
@@ -111,7 +116,7 @@ export class ModulesService {
     await this.course(user, courseId);
     const { count } = await this.prisma.module.updateMany({
       where: { id, courseId },
-      data: { title: dto.title.trim() },
+      data: { title: dto.title },
     });
     if (!count) throw new NotFoundException('Module not found');
     return this.findOne(user, courseId, id);
@@ -169,6 +174,7 @@ export class ModulesService {
         })
       ).map((m) => m.id);
       await this.writeOrder(tx, ids);
+      await syncCourseProgress(tx, courseId);
     });
     return { id, deleted: true };
   }

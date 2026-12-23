@@ -4,6 +4,7 @@ import request from 'supertest';
 import { randomBytes } from 'crypto';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { JobsService } from '../src/jobs/jobs.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { MailService, MailMessage } from '../src/mail/mail.service';
 
@@ -94,6 +95,9 @@ export async function addMember(
     role,
   };
 }
+
+/** Runs queued background work (email, event fan-out, webhooks) to completion. */
+export const drain = (app: INestApplication) => app.get(JobsService).drain();
 
 export const auth = (t: { accessToken: string }) => ({
   Authorization: `Bearer ${t.accessToken}`,
